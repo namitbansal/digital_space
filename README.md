@@ -73,7 +73,8 @@ Recovery API health check: `GET /api/health` (no HTML UI at `/`).
 - **Activity history** — audit log with timestamps and **profile** on each action
 - **Recovery** — recovery code, email PIN (via API), Google Drive backup
 - **Optional Google Drive sync** — encrypted `vault.enc` and attachments in `Personal Vault/{username}/`
-- **Offline-first** — full use without internet; sync when online if configured
+- **Multiple accounts per device** — log in as different usernames; data is isolated per account
+- **Optional local vault** — load from Google Drive without saving on device (online-only mode)
 
 ---
 
@@ -89,7 +90,7 @@ welcome → create-vault | unlock | forgot-password → shell (main app)
 |--------|---------|
 | **Welcome** | Create vault or unlock existing |
 | **Create vault** | Username, password, storage choice (device / Google), recovery code |
-| **Unlock** | Username + master password |
+| **Unlock** | Username + master password; storage choice when no local vault |
 | **Forgot password** | Email PIN or recovery code reset |
 | **Shell** | Dashboard, categories, items, search, profiles, lock |
 
@@ -104,6 +105,7 @@ digital_space/
 ├── public/
 │   ├── config/
 │   │   ├── google-oauth.example.json   # Copy → google-oauth.json (gitignored)
+│   │   ├── recovery-api.example.json   # Optional production recovery API URL
 │   │   └── google-oauth.json
 │   ├── icons/                          # Topbar SVGs + icon.svg
 │   ├── images/                         # Welcome hero images
@@ -159,6 +161,8 @@ digital_space/
 
 - **Standalone components** — no NgModules; no `@angular/router` (simple state machine in root).
 - **Per-user IndexedDB** — database name `vault-{username}`; legacy single DB `vault` migrated on login.
+- **Per-user device preference** — `localStorage` `digital-space-global` stores known usernames and whether each account saves locally or uses online-only mode.
+- **Online-only sessions** — vault and attachments stay in memory only (`DbService` ephemeral mode); cleared on lock.
 - **Global CSS** — feature components use shared `styles/`; only shell, welcome, account-settings, and activity-history have component CSS.
 - **Vitest** — unit tests for crypto, username rules, audit display, drive layout (no Karma).
 - **Google OAuth** — same-tab redirect flow (no popup); resume after unlock on full page reload.
@@ -179,6 +183,7 @@ digital_space/
 
 | File | Role |
 |------|------|
+| `core/auth/vault-login.util.ts` | Unlock error codes and user-facing messages |
 | `core/auth/google-oauth-redirect.util.ts` | Redirect URI, pending OAuth state, hash capture |
 | `core/auth/google-drive-link.service.ts` | Connect, resume, verify Drive, apply account |
 | `core/auth/google-account.service.ts` | Access token, GIS script, user profile |
@@ -191,7 +196,9 @@ digital_space/
 
 | File | Role |
 |------|------|
-| `core/services/vault.service.ts` | Create, unlock, lock, items, profiles, onboarding |
+| `core/services/vault.service.ts` | Create, unlock, lock, items, profiles, Drive bootstrap |
+| `core/services/user-context.service.ts` | Known usernames, active user, per-device local/online preference |
+| `core/services/session.service.ts` | In-memory session key, vault, `localPersistence` flag |
 | `core/storage/vault-store.service.ts` | IndexedDB read/write |
 | `core/sync/sync.service.ts` | Push/pull encrypted vault to Drive |
 | `core/sync/drive-api.service.ts` | Google Drive REST calls |
@@ -209,8 +216,7 @@ digital_space/
 | File | Role |
 |------|------|
 | `core/constants/debug-logging.config.ts` | Two switches: `IMPORTANT_LOGGING_ENABLED` and `VERBOSE_LOGGING_ENABLED` |
-| `core/services/logger.util.ts` | Stack-aware logger (file, function, line, caller) |
-| `core/services/logger.service.ts` | Injectable wrapper for components/services |
+| `core/services/logger.util.ts` | `AppLogger` + injectable `LoggerService` |
 
 | `IMPORTANT` | `VERBOSE` | What prints |
 |-------------|-----------|-------------|
@@ -277,7 +283,7 @@ The master password is **never** written to disk.
 | Location | Contents |
 |----------|----------|
 | IndexedDB `vault-{username}` | `kv` (envelope, settings), `attachments` |
-| `localStorage` `digital-space-global` | Known usernames list |
+| `localStorage` `digital-space-global` | Known usernames, active user, per-user `localVaultByUser` preference |
 | Device settings | Theme, install date, vault revision |
 
 ### Google Drive (optional)
@@ -298,9 +304,43 @@ Sync is **last-write-wins** with revision checks; manual pull/push in Account se
 | Mode | Behavior |
 |------|----------|
 | **This device only** | IndexedDB only; works offline |
-| **This device + Google Drive** | Local first; encrypted upload when online |
+| **This device + Google Drive** (`hybrid`) | Local first; encrypted upload when online |
+| **Google Drive online only** (`drive`) | No local vault on this device; session loads from Drive; data cleared on lock |
 
 ---
+
+## Multi-account login
+
+The same phone or browser can hold **multiple accounts** (e.g. `alice`, `bob`, `abcd`). Each account is isolated:
+
+| Concern | How it is isolated |
+|---------|-------------------|
+| Encrypted vault | Separate IndexedDB `vault-{username}` (or memory-only for online-only) |
+| Device preference | `localVaultByUser` in `digital-space-global` localStorage |
+| Active session | Only one unlocked account at a time; lock before switching |
+
+### Unlock flow
+
+```
+Enter username + master password
+        │
+        ├─ Local vault exists? ──► Unlock locally ──► Sync with Drive (if hybrid)
+        │
+        └─ No local vault
+                │
+                ├─ Verify credentials (recovery API when available)
+                │
+                ├─ Previously chose online-only? ──► Load from Drive (memory only)
+                ├─ Previously chose local? ──► Download from Drive + save locally
+                │
+                └─ First time on this device ──► Storage choice:
+                        • Save on this device & sync
+                        • Use Google Drive online only
+```
+
+**Important:** Valid login does **not** require a local vault. Google sign-in is needed to download `vault.enc` when no local copy exists.
+
+Production recovery API (optional): copy `public/config/recovery-api.example.json` → `recovery-api.json` with your API `baseUrl`.
 
 ## Recovery API (`recovery-api/`)
 
@@ -434,6 +474,7 @@ Vitest specs cover:
 - `username.spec.ts` — username validation rules
 - `drive-layout.util.spec.ts` — Drive folder path labels
 - `audit-display.spec.ts` — activity history profile labels
+- `user-context.service.spec.ts` — per-account local/online preference
 - `google-errors.spec.ts` — OAuth error message mapping
 
 CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on pushes/PRs to `main`.
@@ -486,6 +527,9 @@ npm run icons
 | Issue | Fix |
 |-------|-----|
 | Username always “taken” | Start recovery API: `npm run start:api` |
+| “No vault found on this device” (old) | Fixed — log in with username + password; choose local or online-only when prompted |
+| Correct password but new device | Sign in with Google when asked; vault downloads from Drive |
+| Multiple accounts on one phone | Each username is separate; lock before switching accounts |
 | Google connect fails | Set Client ID; check OAuth origins **and** redirect URIs |
 | Stuck on `accounts.google.com` | Use Chrome; same-tab redirect flow; check redirect URI |
 | Unlock required after Google sign-in | Expected — unlock vault to finish connecting |

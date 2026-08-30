@@ -61,9 +61,11 @@ export const PAGE_GUIDANCE: Record<GuidanceId, PageGuidanceContent> = {
   unlock: {
     title: 'Unlock your vault',
     tips: [
-      'Enter the master password you chose when creating the vault.',
-      'Use Forgot master password if you cannot remember it — you need your recovery email PIN or recovery code.',
-      'Lock the vault from the top bar when you are done to keep data private.',
+      'You can use multiple accounts on the same device — each username has its own vault.',
+      'Offline: unlock works if this device already has your vault saved locally.',
+      'Online: if there is no local vault yet, sign in with Google to load your backup from Drive.',
+      'Choose “Save on this device” to keep a local copy, or “Online only” to stream from Drive without saving here.',
+      'Use Forgot master password if you need your recovery email PIN or recovery code.',
     ],
   },
   'forgot-password': {

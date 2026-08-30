@@ -53,12 +53,19 @@ export class SyncService {
       if (navigator.onLine) {
         void this.scheduleAutoSync();
       } else {
-        this.setState({ status: 'offline', message: 'Offline — changes saved on this device' });
+        this.setState({ status: 'offline', message: 'Offline — only locally saved data is shown' });
       }
     };
     window.addEventListener('online', this.onlineListener);
     window.addEventListener('offline', this.onlineListener);
-    this.refreshStatusMessage();
+    if (!this.isOnline()) {
+      this.setState({
+        status: 'offline',
+        message: 'Offline — only locally saved data is shown. Will sync when online.',
+      });
+    } else {
+      this.refreshStatusMessage();
+    }
   }
 
   isOnline(): boolean {
@@ -75,12 +82,17 @@ export class SyncService {
     return this.session.vault?.meta.username?.trim().toLowerCase() || undefined;
   }
 
+  private savedDriveRootId(): string | undefined {
+    return this.session.vault?.sync?.driveFolderId?.trim() || undefined;
+  }
+
   private async vaultLayout(clientId: string): Promise<import('./drive-api.service').DriveLayout> {
-    return this.drive.ensureDriveLayout(clientId, this.driveScope());
+    const rootId = await this.vaultRootId(clientId);
+    return this.drive.layoutForRoot(clientId, rootId);
   }
 
   private async vaultRootId(clientId: string): Promise<string> {
-    return this.drive.resolveVaultRootId(clientId, this.driveScope());
+    return this.drive.resolveVaultRootId(clientId, this.driveScope(), this.savedDriveRootId());
   }
 
   scheduleAutoSync(): void {
@@ -131,8 +143,15 @@ export class SyncService {
 
       if (remoteWins) {
         const { vault: remoteVault } = await openVaultWithKey(remoteEnvelope, key);
-        this.session.setSession({ key, vault: remoteVault, envelope: remoteEnvelope });
-        await this.store.saveEnvelope(remoteEnvelope);
+        this.session.setSession({
+          key,
+          vault: remoteVault,
+          envelope: remoteEnvelope,
+          localPersistence: this.session.localPersistence,
+        });
+        if (this.session.localPersistence) {
+          await this.store.saveEnvelope(remoteEnvelope);
+        }
         await this.pullAttachments(clientId, layout.attachmentsId);
         const syncedAt = nowIso();
         await this.vaultService().updateSyncAccount({ driveFolderId: vaultRootId, lastSyncedAt: syncedAt }, { skipAudit: true });
@@ -167,6 +186,14 @@ export class SyncService {
 
   refreshStatusMessage(): void {
     const sync = this.session.vault?.sync;
+    if (sync?.storageMode === 'drive') {
+      this.setState({
+        status: 'idle',
+        message: 'Online only — data is loaded from Google Drive on this device',
+        lastSyncedAt: sync.lastSyncedAt ?? null,
+      });
+      return;
+    }
     if (!sync || sync.storageMode === 'device') {
       this.setState({ status: 'idle', message: 'Phone only — all data stays on this device', lastSyncedAt: null });
       return;
@@ -174,7 +201,7 @@ export class SyncService {
     if (!this.isOnline()) {
       this.setState({
         status: 'offline',
-        message: 'Offline — saved locally. Will sync when online.',
+        message: 'Offline — only locally saved data is shown. Will sync when online.',
         lastSyncedAt: sync.lastSyncedAt ?? null,
       });
       return;
@@ -210,8 +237,8 @@ export class SyncService {
     try {
       await this.google.ensureAccessToken(clientId);
       const layout = await this.vaultLayout(clientId);
-      const envelope = await this.store.loadEnvelope();
-      if (!envelope) throw new Error('No local vault');
+      const envelope = this.session.envelope ?? (await this.store.loadEnvelope());
+      if (!envelope) throw new Error('No vault in session');
 
       const remoteEnvelope = await this.drive.downloadVaultEnc(clientId, layout.rootId);
       const localUpdatedAt = this.session.vault?.meta.updatedAt ?? '';
@@ -311,10 +338,20 @@ export class SyncService {
         await this.drive.backupEnvelope(clientId, layout.backupsId, local, `pre-pull-${Date.now()}`);
       }
 
-      await this.store.saveEnvelope(remote);
+      if (this.session.localPersistence) {
+        await this.store.saveEnvelope(remote);
+        await this.settings.save({ vaultRevision: remoteRev || (await this.settings.load()).vaultRevision });
+      } else {
+        const { vault: remoteVault } = await openVaultWithKey(remote, key);
+        this.session.setSession({
+          key,
+          vault: remoteVault,
+          envelope: remote,
+          localPersistence: false,
+        });
+      }
       await this.pullAttachments(clientId, layout.attachmentsId);
       const syncedAt = nowIso();
-      await this.settings.save({ vaultRevision: remoteRev || (await this.settings.load()).vaultRevision });
       await this.vaultService().recordAudit({
         action: 'sync.pull',
         summary: force ? 'Downloaded from Google Drive (forced)' : 'Downloaded from Google Drive',
@@ -396,6 +433,10 @@ export class SyncService {
         await this.drive.uploadPlainBytes(clientId, filesFolderId, meta.fileName, bytes, meta.mimeType);
       }
     }
+  }
+
+  async pullAttachmentsFromDrive(clientId: string, folderId: string): Promise<void> {
+    await this.pullAttachments(clientId, folderId);
   }
 
   private async pullAttachments(clientId: string, folderId: string): Promise<void> {

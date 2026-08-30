@@ -13,6 +13,16 @@
   font-size: 0.9rem;
 }
 
+.auth-offline-hint {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(234, 179, 8, 0.12);
+  border: 1px solid rgba(234, 179, 8, 0.35);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
 .dashboard {
   padding: 24px;
   display: grid;

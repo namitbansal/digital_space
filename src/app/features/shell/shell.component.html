@@ -1,4 +1,10 @@
 <div class="app-shell">
+  @if (!sync.isOnline() || sync.syncState().status === 'offline') {
+    <div class="offline-banner" role="status" aria-live="polite">
+      <strong>You're offline.</strong>
+      Only data saved on this device is available. Changes will sync when you're back online.
+    </div>
+  }
   <main class="main">
     <header
       class="topbar"

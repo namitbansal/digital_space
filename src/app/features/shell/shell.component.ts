@@ -5,6 +5,7 @@ import { emptyFieldsForType, getItemType, listItemTypes } from '../../core/items
 import { AttachmentMeta, CustomField, Folder, Profile, VaultItem } from '../../core/models/vault.models';
 import { AttachmentService } from '../../core/services/attachment.service';
 import { VaultService } from '../../core/services/vault.service';
+import { SyncService } from '../../core/sync/sync.service';
 import { GoogleDriveLinkService } from '../../core/auth/google-drive-link.service';
 import { LoggerService } from '../../core/services/logger.util';
 import { defaultEncryptOnDriveForType } from '../../core/sync/drive-layout.util';
@@ -41,6 +42,7 @@ const PROFILE_RELATIONSHIPS = [
 export class ShellComponent implements OnInit, OnDestroy {
   private readonly vault = inject(VaultService);
   private readonly attachments = inject(AttachmentService);
+  readonly sync = inject(SyncService);
   private readonly googleLink = inject(GoogleDriveLinkService);
   private readonly log = inject(LoggerService);
   private readonly cdr = inject(ChangeDetectorRef);

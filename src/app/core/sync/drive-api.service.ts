@@ -42,10 +42,25 @@ export class DriveApiService {
     return (await res.text()) as T;
   }
 
-  async ensureDriveLayout(clientId: string, vaultScope?: string): Promise<DriveLayout> {
+  async ensureDriveLayout(clientId: string, vaultScope?: string, knownRootId?: string): Promise<DriveLayout> {
     const appRootId = await this.findOrCreateAppFolder(clientId);
     const scope = vaultScope?.trim().toLowerCase();
-    const rootId = scope ? await this.ensureChildFolder(clientId, appRootId, scope) : appRootId;
+    let rootId: string;
+    if (knownRootId?.trim()) {
+      const preferred = knownRootId.trim();
+      const vault = await this.downloadVaultEnc(clientId, preferred);
+      if (vault) {
+        rootId = preferred;
+      } else if (scope) {
+        rootId = await this.ensureChildFolder(clientId, appRootId, scope);
+      } else {
+        rootId = preferred;
+      }
+    } else if (scope) {
+      rootId = await this.ensureChildFolder(clientId, appRootId, scope);
+    } else {
+      rootId = appRootId;
+    }
     const attachmentsId = await this.ensureChildFolder(clientId, rootId, 'attachments');
     const backupsId = await this.ensureChildFolder(clientId, rootId, 'backups');
     return { rootId, attachmentsId, backupsId, appRootId };
@@ -107,13 +122,42 @@ export class DriveApiService {
   }
 
   /** Try scoped vault folder first, then legacy app root (pre–per-user folders). */
-  async resolveVaultRootId(clientId: string, vaultScope?: string): Promise<string> {
-    const layout = await this.ensureDriveLayout(clientId, vaultScope);
+  async resolveVaultRootId(clientId: string, vaultScope?: string, knownRootId?: string): Promise<string> {
+    const preferred = knownRootId?.trim();
+    if (preferred) {
+      const vault = await this.downloadVaultEnc(clientId, preferred);
+      if (vault) return preferred;
+    }
+
+    const scope = vaultScope?.trim().toLowerCase();
+    if (scope) {
+      const discovered = await this.findVaultRootForScope(clientId, scope);
+      if (discovered) return discovered;
+    }
+
+    const layout = await this.ensureDriveLayout(clientId, vaultScope, preferred);
     const scoped = await this.downloadVaultEnc(clientId, layout.rootId);
-    if (scoped || !vaultScope?.trim()) return layout.rootId;
+    if (scoped) return layout.rootId;
+
+    if (!scope) return layout.rootId;
+
     const legacy = await this.ensureDriveLayout(clientId);
     const legacyVault = await this.downloadVaultEnc(clientId, legacy.rootId);
     return legacyVault ? legacy.rootId : layout.rootId;
+  }
+
+  /** Scan every username folder — handles duplicate folders on Drive. */
+  async findVaultRootForScope(clientId: string, vaultScope: string): Promise<string | null> {
+    const appRootId = await this.findOrCreateAppFolder(clientId);
+    const headers = await this.authHeaders(clientId);
+    const q = encodeURIComponent(
+      `name='${escapeDriveQueryValue(vaultScope)}' and '${appRootId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    );
+    const found = await this.driveFetch<{ files?: { id: string }[] }>(
+      `${DRIVE}/files?q=${q}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc`,
+      { headers },
+    );
+    return this.pickFolderWithVault(clientId, found.files || []);
   }
 
   async uploadVaultEnc(clientId: string, parentId: string, envelope: VaultEnvelope): Promise<void> {
@@ -189,13 +233,21 @@ export class DriveApiService {
   private async findOrCreateAppFolder(clientId: string): Promise<string> {
     const headers = await this.authHeaders(clientId);
     const q = encodeURIComponent(
-      `name='${APP_FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+      `name='${escapeDriveQueryValue(APP_FOLDER)}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     );
     const found = await this.driveFetch<{ files?: { id: string }[] }>(
-      `${DRIVE}/files?q=${q}&spaces=drive&fields=files(id,name)`,
+      `${DRIVE}/files?q=${q}&spaces=drive&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`,
       { headers },
     );
-    if (found.files?.length) return found.files[0].id;
+    if (found.files?.length) {
+      if (found.files.length > 1) {
+        AppLogger.warn('DriveApiService: duplicate app folders on Drive — using most recent', {
+          name: APP_FOLDER,
+          count: found.files.length,
+        });
+      }
+      return found.files[0].id;
+    }
 
     const created = await this.driveFetch<{ id: string }>(`${DRIVE}/files?fields=id,name`, {
       method: 'POST',
@@ -208,13 +260,31 @@ export class DriveApiService {
   async ensureChildFolder(clientId: string, parentId: string, name: string): Promise<string> {
     const headers = await this.authHeaders(clientId);
     const q = encodeURIComponent(
-      `name='${name}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+      `name='${escapeDriveQueryValue(name)}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     );
-    const found = await this.driveFetch<{ files?: { id: string }[] }>(
-      `${DRIVE}/files?q=${q}&fields=files(id,name)`,
+    const found = await this.driveFetch<{ files?: { id: string; modifiedTime?: string }[] }>(
+      `${DRIVE}/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`,
       { headers },
     );
-    if (found.files?.length) return found.files[0].id;
+    const folders = found.files || [];
+    if (folders.length === 1) return folders[0].id;
+
+    if (folders.length > 1) {
+      const withVault = await this.pickFolderWithVault(clientId, folders);
+      if (withVault) {
+        AppLogger.warn('DriveApiService: duplicate user folders — reusing folder with vault.enc', {
+          name,
+          folderId: withVault,
+          count: folders.length,
+        });
+        return withVault;
+      }
+      AppLogger.warn('DriveApiService: duplicate user folders — using most recent', {
+        name,
+        count: folders.length,
+      });
+      return folders[0].id;
+    }
 
     const created = await this.driveFetch<{ id: string }>(`${DRIVE}/files?fields=id,name`, {
       method: 'POST',
@@ -222,6 +292,17 @@ export class DriveApiService {
       body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [parentId] }),
     });
     return created.id;
+  }
+
+  private async pickFolderWithVault(
+    clientId: string,
+    folders: { id: string }[],
+  ): Promise<string | null> {
+    for (const folder of folders) {
+      const vault = await this.downloadVaultEnc(clientId, folder.id);
+      if (vault) return folder.id;
+    }
+    return null;
   }
 
   private async findFileInFolder(clientId: string, parentId: string, name: string) {
@@ -281,4 +362,8 @@ export class DriveApiService {
     const text = await this.driveFetch<string>(`${DRIVE}/files/${file.id}?alt=media`, { headers });
     return typeof text === 'string' ? (JSON.parse(text) as T) : (text as T);
   }
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }

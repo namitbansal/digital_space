@@ -3,9 +3,14 @@ import { normalizeUsername } from '../utils/username';
 
 const GLOBAL_KEY = 'digital-space-global';
 
+/** null = user has not chosen yet on this device. */
+export type LocalVaultPreference = boolean | null;
+
 interface GlobalUserIndex {
   knownUsernames: string[];
   activeUsername: string | null;
+  /** Per-username device storage preference — isolated per account. */
+  localVaultByUser?: Record<string, boolean>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -20,9 +25,13 @@ export class UserContextService {
       return {
         knownUsernames: Array.isArray(parsed.knownUsernames) ? parsed.knownUsernames : [],
         activeUsername: parsed.activeUsername ?? null,
+        localVaultByUser:
+          parsed.localVaultByUser && typeof parsed.localVaultByUser === 'object'
+            ? parsed.localVaultByUser
+            : {},
       };
     } catch {
-      return { knownUsernames: [], activeUsername: null };
+      return { knownUsernames: [], activeUsername: null, localVaultByUser: {} };
     }
   }
 
@@ -60,5 +69,35 @@ export class UserContextService {
 
   hasAnyUser(): boolean {
     return this.getKnownUsernames().length > 0;
+  }
+
+  getLocalVaultPreference(username: string): LocalVaultPreference {
+    const normalized = normalizeUsername(username);
+    const prefs = this.readIndex().localVaultByUser || {};
+    if (!(normalized in prefs)) return null;
+    return prefs[normalized] ?? null;
+  }
+
+  setLocalVaultPreference(username: string, enabled: boolean): void {
+    const normalized = normalizeUsername(username);
+    const index = this.readIndex();
+    index.localVaultByUser = index.localVaultByUser || {};
+    index.localVaultByUser[normalized] = enabled;
+    this.writeIndex(index);
+  }
+
+  clearLocalVaultPreference(username: string): void {
+    const normalized = normalizeUsername(username);
+    const index = this.readIndex();
+    if (!index.localVaultByUser?.[normalized]) return;
+    delete index.localVaultByUser[normalized];
+    this.writeIndex(index);
+  }
+
+  shouldPersistLocally(username?: string | null): boolean {
+    const active = username ? normalizeUsername(username) : this.getActiveUsername();
+    if (!active) return true;
+    const pref = this.getLocalVaultPreference(active);
+    return pref !== false;
   }
 }

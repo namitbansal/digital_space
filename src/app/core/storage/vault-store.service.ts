@@ -46,6 +46,13 @@ export class VaultStoreService {
     await this.db.kvSet(HAS_VAULT_KEY, true);
   }
 
+  async clearScopedVault(): Promise<void> {
+    await this.db.kvDelete(ENVELOPE_KEY);
+    await this.db.kvDelete(HAS_VAULT_KEY);
+    await this.db.kvDelete('vaultRecoveryBundle');
+    await this.db.kvDelete('settings');
+  }
+
   async migrateLegacyToUser(username: string): Promise<boolean> {
     const normalized = normalizeUsername(username);
     const prev = this.db.getUserScope();

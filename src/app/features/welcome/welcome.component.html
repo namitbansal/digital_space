@@ -4,17 +4,11 @@
       <app-guidance-panel guidanceId="welcome" />
     </div>
     <div class="welcome-stage">
-      <picture>
-        <source media="(min-width: 900px)" srcset="images/welcome-desktop.png" />
-        <img
-          class="welcome-hero"
-          src="images/welcome-mobile.png"
-          [alt]="appName + ' — Save it, Forget it.'"
-          width="482"
-          height="1024"
-          decoding="async"
-        />
-      </picture>
+      <div class="welcome-hero" role="img" [attr.aria-label]="appName + ' — Save it, Forget it.'">
+        <img class="welcome-hero__mark" src="icons/icon.svg" alt="" width="128" height="128" decoding="async" />
+        <p class="welcome-hero__title">{{ appName }}</p>
+        <p class="welcome-hero__tagline">Save it, Forget it.</p>
+      </div>
 
       <div class="welcome-actions">
         @if (hasVault) {

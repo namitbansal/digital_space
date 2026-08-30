@@ -2,40 +2,73 @@
   <div class="auth-card">
     <app-guidance-panel guidanceId="unlock" />
     <h1 class="auth-brand">{{ appName }}</h1>
-    <p class="auth-sub">Unlock your vault</p>
-    <form (ngSubmit)="submit()">
-      <div class="field">
-        <label for="unlock-username">Username <span class="field-label__required" aria-hidden="true">*</span></label>
-        <input
-          id="unlock-username"
-          name="username"
-          type="text"
-          required
-          [(ngModel)]="username"
-          autocomplete="username"
-          placeholder="your_username"
-          spellcheck="false"
-          autocapitalize="off"
-          autofocus
-        />
-      </div>
-      <div class="field">
-        <label for="mp">Master password <span class="field-label__required" aria-hidden="true">*</span></label>
-        <input id="mp" name="password" type="password" required [(ngModel)]="password" autocomplete="current-password" />
-      </div>
-      @if (oauthResumeHint) {
-        <p class="auth-sub">{{ oauthResumeHint }}</p>
+
+    @if (phase === 'login') {
+      <p class="auth-sub">Unlock your vault</p>
+      <form (ngSubmit)="submit()">
+        <div class="field">
+          <label for="unlock-username">Username <span class="field-label__required" aria-hidden="true">*</span></label>
+          <input
+            id="unlock-username"
+            name="username"
+            type="text"
+            required
+            [(ngModel)]="username"
+            autocomplete="username"
+            placeholder="your_username"
+            spellcheck="false"
+            autocapitalize="off"
+            autofocus
+          />
+        </div>
+        <div class="field">
+          <label for="mp">Master password <span class="field-label__required" aria-hidden="true">*</span></label>
+          <input id="mp" name="password" type="password" required [(ngModel)]="password" autocomplete="current-password" />
+        </div>
+        @if (oauthResumeHint) {
+          <p class="auth-sub">{{ oauthResumeHint }}</p>
+        }
+        @if (error) {
+          <p class="auth-error">{{ error }}</p>
+        }
+        @if (isOffline) {
+          <p class="auth-offline-hint" role="status">
+            You're offline. Only accounts with a vault already saved on this device can unlock.
+          </p>
+        }
+        <div class="auth-actions auth-actions--stack">
+          <button class="btn btn--primary btn--wide" type="submit" [disabled]="busy">Unlock</button>
+          <div class="auth-actions__links">
+            <button type="button" class="auth-link" (click)="forgot.emit()" [disabled]="busy">Forgot master password?</button>
+          </div>
+          <button class="btn btn--ghost btn--wide" type="button" (click)="back.emit()">Back</button>
+        </div>
+      </form>
+    } @else {
+      <p class="auth-sub">Signed in as <strong>{{ username }}</strong></p>
+      <p class="auth-sub">
+        This device has no saved vault for this account yet. Choose how you want to use {{ appName }} on this phone.
+      </p>
+      @if (isOffline) {
+        <p class="auth-offline-hint" role="status">
+          Internet is required to load your vault from Google Drive. Reconnect and try again.
+        </p>
       }
       @if (error) {
         <p class="auth-error">{{ error }}</p>
       }
       <div class="auth-actions auth-actions--stack">
-        <button class="btn btn--primary btn--wide" type="submit" [disabled]="busy">Unlock</button>
-        <div class="auth-actions__links">
-          <button type="button" class="auth-link" (click)="forgot.emit()" [disabled]="busy">Forgot master password?</button>
-        </div>
-        <button class="btn btn--ghost btn--wide" type="button" (click)="back.emit()">Back</button>
+        <button class="btn btn--primary btn--wide" type="button" [disabled]="busy || isOffline" (click)="chooseLocalVault()">
+          Save data on this device &amp; sync with Google Drive
+        </button>
+        <button class="btn btn--secondary btn--wide" type="button" [disabled]="busy || isOffline" (click)="chooseOnlineOnly()">
+          Use Google Drive online only
+        </button>
+        <p class="auth-sub">
+          You will sign in with Google to load your encrypted vault. Local data is never shared between accounts on this device.
+        </p>
+        <button class="btn btn--ghost btn--wide" type="button" [disabled]="busy" (click)="backToLogin()">Back</button>
       </div>
-    </form>
+    }
   </div>
 </section>

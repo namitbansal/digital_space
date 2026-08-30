@@ -9,16 +9,37 @@ const LEGACY_DB_NAME = 'vault';
 export class DbService {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private scopeUsername: string | null = null;
+  private ephemeralMode = false;
+  private readonly memoryKv = new Map<string, unknown>();
+  private readonly memoryAttachments = new Map<string, EncryptedAttachmentRecord>();
 
   setUserScope(username: string | null): void {
     const next = username ? normalizeUsername(username) : null;
     if (this.scopeUsername === next) return;
     this.scopeUsername = next;
     this.dbPromise = null;
+    this.clearEphemeralData();
   }
 
   getUserScope(): string | null {
     return this.scopeUsername;
+  }
+
+  /** Online-only sessions — data stays in memory until lock. */
+  setEphemeralMode(enabled: boolean): void {
+    this.ephemeralMode = enabled;
+    if (!enabled) {
+      this.clearEphemeralData();
+    }
+  }
+
+  isEphemeralMode(): boolean {
+    return this.ephemeralMode;
+  }
+
+  private clearEphemeralData(): void {
+    this.memoryKv.clear();
+    this.memoryAttachments.clear();
   }
 
   private dbName(): string {
@@ -54,6 +75,9 @@ export class DbService {
   }
 
   async kvGet<T = unknown>(key: string): Promise<T | undefined> {
+    if (this.ephemeralMode) {
+      return this.memoryKv.get(key) as T | undefined;
+    }
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readonly');
@@ -64,13 +88,33 @@ export class DbService {
   }
 
   async kvSet(key: string, value: unknown): Promise<void> {
+    if (this.ephemeralMode) {
+      this.memoryKv.set(key, value);
+      return;
+    }
     const db = await this.openDb();
     const tx = db.transaction('kv', 'readwrite');
     tx.objectStore('kv').put({ key, value });
     await this.txDone(tx);
   }
 
+  async kvDelete(key: string): Promise<void> {
+    if (this.ephemeralMode) {
+      this.memoryKv.delete(key);
+      return;
+    }
+    const db = await this.openDb();
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').delete(key);
+    await this.txDone(tx);
+  }
+
   async attachmentPut(record: unknown): Promise<void> {
+    if (this.ephemeralMode) {
+      const typed = record as EncryptedAttachmentRecord;
+      if (typed?.id) this.memoryAttachments.set(typed.id, typed);
+      return;
+    }
     const db = await this.openDb();
     const tx = db.transaction('attachments', 'readwrite');
     tx.objectStore('attachments').put(record);
@@ -78,6 +122,10 @@ export class DbService {
   }
 
   async attachmentDelete(id: string): Promise<void> {
+    if (this.ephemeralMode) {
+      this.memoryAttachments.delete(id);
+      return;
+    }
     const db = await this.openDb();
     const tx = db.transaction('attachments', 'readwrite');
     tx.objectStore('attachments').delete(id);
@@ -85,6 +133,9 @@ export class DbService {
   }
 
   async attachmentGet(id: string): Promise<EncryptedAttachmentRecord | undefined> {
+    if (this.ephemeralMode) {
+      return this.memoryAttachments.get(id);
+    }
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('attachments', 'readonly');
@@ -95,6 +146,9 @@ export class DbService {
   }
 
   async attachmentListAll(): Promise<EncryptedAttachmentRecord[]> {
+    if (this.ephemeralMode) {
+      return Array.from(this.memoryAttachments.values());
+    }
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('attachments', 'readonly');

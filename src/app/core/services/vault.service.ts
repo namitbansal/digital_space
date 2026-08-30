@@ -7,6 +7,7 @@ import { emptyFieldsForType } from '../items/item-registry';
 import { Folder, Profile, VaultData, VaultItem, VaultSyncAccount, AppSettings, VaultEnvelope, AuditEntry } from '../models/vault.models';
 import { SettingsService } from '../storage/settings.service';
 import { VaultStoreService } from '../storage/vault-store.service';
+import { DbService } from '../storage/db.service';
 import { createId, nowIso } from '../utils/id';
 import { appendAudit } from './audit.util';
 import { assertSameProfile, folderIdsForProfile, profileAccessError } from './profile-access';
@@ -16,8 +17,11 @@ import { SyncService } from '../sync/sync.service';
 import { RecoveryService } from './recovery.service';
 import { DriveApiService } from '../sync/drive-api.service';
 import { GoogleAccountService } from '../auth/google-account.service';
+import { vaultLoginError } from '../auth/vault-login.util';
 import { UserContextService } from './user-context.service';
 import { UserRegistryApiService } from './user-registry-api.service';
+import { UserRegistryRecord } from '../models/user-registry.models';
+import { resolveGoogleClientId } from '../constants/google-oauth.config';
 import { normalizeUsername, usernameError } from '../utils/username';
 import { AppLogger } from './logger.util';
 
@@ -26,6 +30,7 @@ export class VaultService {
   private readonly store = inject(VaultStoreService);
   private readonly settings = inject(SettingsService);
   private readonly session = inject(SessionService);
+  private readonly db = inject(DbService);
   private readonly injector = inject(Injector);
   private readonly users = inject(UserContextService);
   private readonly registry = inject(UserRegistryApiService);
@@ -51,6 +56,9 @@ export class VaultService {
   }
 
   async hasAnyVault(): Promise<boolean> {
+    if (this.users.hasAnyUser()) {
+      return true;
+    }
     if (await this.store.hasLegacyVault()) {
       return true;
     }
@@ -78,6 +86,8 @@ export class VaultService {
     const normalized = normalizeUsername(username);
     this.store.setUserScope(normalized);
     this.users.setActiveUsername(normalized);
+    const persist = this.users.shouldPersistLocally(normalized);
+    this.db.setEphemeralMode(!persist);
   }
 
   private driveScope(): string | undefined {
@@ -205,9 +215,13 @@ export class VaultService {
     this.session.vault.meta.updatedAt = nowIso();
     this.session.vault.meta.revision = (this.session.vault.meta.revision || 0) + 1;
     const envelope = await resealVault(this.session.key, this.session.envelope, this.session.vault);
-    await this.store.saveEnvelope(envelope);
     this.session.envelope = envelope;
-    await this.settings.save({ vaultRevision: this.session.vault.meta.revision });
+
+    const username = this.session.vault.meta.username || this.users.getActiveUsername();
+    if (this.session.localPersistence) {
+      await this.store.saveEnvelope(envelope);
+      await this.settings.save({ vaultRevision: this.session.vault.meta.revision });
+    }
     this.syncService().scheduleAutoSync();
   }
 
@@ -225,6 +239,7 @@ export class VaultService {
       throw err;
     }
 
+    this.users.setLocalVaultPreference(normalized, true);
     this.useUserScope(normalized);
     const vault = this.defaultVault(ownerName, normalized);
     const recoveryCode = generateRecoveryCode();
@@ -233,7 +248,7 @@ export class VaultService {
     await this.store.saveEnvelope(envelope);
     await this.recovery().saveRecoveryBundle(key, recoveryCode);
     await this.settings.save({ installedAt: nowIso(), vaultRevision: 1, recoveryEmail: undefined });
-    this.session.setSession({ key, vault, envelope });
+    this.session.setSession({ key, vault, envelope, localPersistence: true });
     this.users.rememberUsername(normalized);
     AppLogger.info('Vault created', { username: normalized });
     return { vault, recoveryCode };
@@ -243,28 +258,213 @@ export class VaultService {
     const nameErr = usernameError(username);
     if (nameErr) {
       AppLogger.error('VaultService.unlockVault: invalid username', { nameErr });
-      const err = new Error('USERNAME_INVALID') as Error & { code?: string };
-      err.code = 'USERNAME_INVALID';
-      throw err;
+      throw vaultLoginError('USERNAME_INVALID');
     }
+
     const normalized = normalizeUsername(username);
     this.useUserScope(normalized);
 
+    const offline = !this.syncService().isOnline();
+
+    let envelope = await this.loadScopedEnvelope(normalized);
+    if (envelope) {
+      try {
+        return await this.finishUnlockLocal(normalized, password, envelope);
+      } catch (e) {
+        if ((e as Error & { code?: string }).code !== 'WRONG_PASSWORD') {
+          throw e;
+        }
+        AppLogger.warn('VaultService.unlockVault: local vault mismatch — trying Drive', {
+          username: normalized,
+        });
+        await this.store.clearScopedVault();
+        envelope = undefined;
+      }
+    }
+
+    if (offline) {
+      throw vaultLoginError('OFFLINE_NO_LOCAL_VAULT');
+    }
+
+    const profile = await this.resolveRemoteProfile(normalized, password);
+    const pref = this.users.getLocalVaultPreference(normalized);
+    if (pref === false) {
+      return this.importFromDrive(normalized, password, profile, 'drive');
+    }
+    if (pref === true) {
+      return this.importFromDrive(normalized, password, profile, 'hybrid');
+    }
+
+    throw vaultLoginError('NO_LOCAL_VAULT', undefined, { profile });
+  }
+
+  /** Option A — save vault on this device and sync with Google Drive. */
+  async provisionLocalVaultFromDrive(
+    username: string,
+    password: string,
+    profile?: UserRegistryRecord,
+  ): Promise<VaultData> {
+    this.assertOnlineForDrive('OFFLINE_DRIVE_REQUIRED');
+    return this.importFromDrive(normalizeUsername(username), password, profile, 'hybrid');
+  }
+
+  /** Option B — online-only session; no IndexedDB persistence on this device. */
+  async loginOnlineOnly(username: string, password: string, profile?: UserRegistryRecord): Promise<VaultData> {
+    this.assertOnlineForDrive('OFFLINE_DRIVE_REQUIRED');
+    return this.importFromDrive(normalizeUsername(username), password, profile, 'drive');
+  }
+
+  private assertOnlineForDrive(code: 'OFFLINE_DRIVE_REQUIRED'): void {
+    if (!this.syncService().isOnline()) {
+      throw vaultLoginError(code);
+    }
+  }
+
+  private async loadScopedEnvelope(username: string): Promise<VaultEnvelope | undefined> {
     let envelope = await this.store.loadEnvelope();
     if (!envelope) {
-      await this.store.migrateLegacyToUser(normalized);
+      await this.store.migrateLegacyToUser(username);
       envelope = await this.store.loadEnvelope();
     }
-    if (!envelope) {
-      AppLogger.warn('VaultService.unlockVault: no vault found', { username: normalized });
-      const err = new Error('NO_VAULT') as Error & { code?: string };
-      err.code = 'NO_VAULT';
-      throw err;
+    return envelope;
+  }
+
+  /** Registry password check is optional — vault master password is verified on Drive or locally. */
+  private async resolveRemoteProfile(
+    username: string,
+    password: string,
+  ): Promise<UserRegistryRecord | undefined> {
+    if (!this.syncService().isOnline()) {
+      return undefined;
+    }
+    try {
+      const auth = await this.registry.verifyLogin(username, password);
+      if (auth.ok) return auth.profile;
+    } catch {
+      /* Registry password may differ from vault password — still load profile metadata. */
+    }
+    try {
+      return await this.registry.lookupUser(username);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async finishUnlockLocal(
+    normalized: string,
+    password: string,
+    envelope: VaultEnvelope,
+  ): Promise<VaultData> {
+    let vault: VaultData;
+    let key: CryptoKey;
+    try {
+      ({ vault, key } = await openVault(password, envelope));
+    } catch (e) {
+      AppLogger.error('VaultService.unlockVault: wrong password', e);
+      throw vaultLoginError('WRONG_PASSWORD');
     }
 
     try {
       await this.registry.verifyLogin(normalized, password);
     } catch {
+      /* Local vault is authoritative when it exists on this device. */
+    }
+
+    return this.completeUnlock(normalized, vault, key, envelope);
+  }
+
+  private async importFromDrive(
+    normalized: string,
+    password: string,
+    profile: UserRegistryRecord | undefined,
+    storageMode: 'hybrid' | 'drive',
+  ): Promise<VaultData> {
+    const localPersistence = storageMode !== 'drive';
+    this.store.setUserScope(normalized);
+    this.users.setActiveUsername(normalized);
+    this.db.setEphemeralMode(!localPersistence);
+
+    const clientId = resolveGoogleClientId(profile?.googleClientId);
+    if (!clientId) throw vaultLoginError('NO_CLIENT_ID');
+
+    let remote: Awaited<ReturnType<typeof this.loadVaultFromDrive>>;
+    try {
+      remote = await this.loadVaultFromDrive(normalized, password, clientId, profile);
+    } catch (e) {
+      this.users.clearLocalVaultPreference(normalized);
+      throw e;
+    }
+    ensureVaultShape(remote.vault);
+    if (!remote.vault.meta.username) {
+      remote.vault.meta.username = normalized;
+    }
+
+    remote.vault.sync = {
+      ...remote.vault.sync,
+      storageMode,
+      googleClientId: clientId,
+      googleIdentityEmail: profile?.googleIdentityEmail || remote.vault.sync?.googleIdentityEmail,
+      googleAccountEmail: profile?.driveAccountEmail || remote.vault.sync?.googleAccountEmail,
+      driveFolderId: profile?.driveFolderId || remote.vault.sync?.driveFolderId || remote.layout.rootId,
+      googleOnboardingComplete: true,
+      lastSyncedAt: nowIso(),
+    };
+
+    this.session.setSession({
+      key: remote.key,
+      vault: remote.vault,
+      envelope: remote.envelope,
+      localPersistence,
+    });
+
+    if (localPersistence) {
+      await this.store.saveEnvelope(remote.envelope);
+      await this.settings.save({ installedAt: nowIso(), vaultRevision: remote.vault.meta.revision || 1 });
+    }
+
+    await this.syncService().pullAttachmentsFromDrive(clientId, remote.layout.attachmentsId);
+    await this.migrateLegacySyncSettings(remote.vault);
+
+    if (this.session.key && localPersistence) {
+      await this.recovery().ensureMasterBackupRecord(this.session.key);
+    }
+
+    appendAudit(this.session.vault!, {
+      action: localPersistence ? 'session.login.local-bootstrap' : 'session.login.online',
+      summary: localPersistence
+        ? 'Saved vault on this device from Google Drive'
+        : 'Logged in online-only from Google Drive',
+      meta: { username: normalized, storageMode },
+    });
+    await this.persist();
+    this.users.setLocalVaultPreference(normalized, localPersistence);
+    this.users.rememberUsername(normalized);
+    this.syncService().refreshStatusMessage();
+    AppLogger.info('Vault loaded from Drive', { username: normalized, storageMode });
+    return this.session.vault!;
+  }
+
+  private async loadVaultFromDrive(
+    username: string,
+    password: string,
+    clientId: string,
+    profile?: UserRegistryRecord,
+  ): Promise<{
+    vault: VaultData;
+    key: CryptoKey;
+    envelope: VaultEnvelope;
+    layout: Awaited<ReturnType<DriveApiService['ensureDriveLayout']>>;
+  }> {
+    await this.google().ensureAccessToken(clientId);
+    const rootId = await this.drive().resolveVaultRootId(
+      clientId,
+      username,
+      profile?.driveFolderId,
+    );
+    const layout = await this.drive().layoutForRoot(clientId, rootId);
+    const envelope = await this.drive().downloadVaultEnc(clientId, rootId);
+    if (!envelope) {
+      throw vaultLoginError('NO_REMOTE_VAULT');
     }
 
     let vault: VaultData;
@@ -272,16 +472,29 @@ export class VaultService {
     try {
       ({ vault, key } = await openVault(password, envelope));
     } catch (e) {
-      AppLogger.error('VaultService.unlockVault: wrong password', e);
-      const err = new Error('WRONG_PASSWORD') as Error & { code?: string };
-      err.code = 'WRONG_PASSWORD';
-      throw err;
+      AppLogger.error('VaultService.loadVaultFromDrive: wrong password', e);
+      throw vaultLoginError('WRONG_PASSWORD');
     }
+
+    return { vault, key, envelope, layout };
+  }
+
+  private async completeUnlock(
+    normalized: string,
+    vault: VaultData,
+    key: CryptoKey,
+    envelope: VaultEnvelope,
+  ): Promise<VaultData> {
     ensureVaultShape(vault);
     if (!vault.meta.username) {
       vault.meta.username = normalized;
     }
-    this.session.setSession({ key, vault, envelope });
+    this.session.setSession({
+      key,
+      vault,
+      envelope,
+      localPersistence: this.users.shouldPersistLocally(normalized),
+    });
     await this.migrateLegacySyncSettings(vault);
     if (this.session.key) {
       await this.recovery().ensureMasterBackupRecord(this.session.key);
@@ -322,6 +535,7 @@ export class VaultService {
       }
     }
     this.session.clear();
+    this.db.setEphemeralMode(false);
     AppLogger.info('Vault locked', { reason });
   }
 

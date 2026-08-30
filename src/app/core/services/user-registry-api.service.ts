@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   RegisterUserInput,
@@ -97,20 +97,35 @@ export class UserRegistryApiService {
     return firstValueFrom(this.http.get<UserRegistryRecord>(url));
   }
 
-  async verifyLogin(username: string, password: string): Promise<{ ok: boolean; profile: UserRegistryRecord }> {
+  async verifyLogin(
+    username: string,
+    password: string,
+  ): Promise<{ ok: boolean; profile: UserRegistryRecord; offline?: boolean }> {
     const url = await this.apiUrl('/users/verify-login');
     if (!url) {
-      return Promise.resolve({
+      return {
         ok: true,
+        offline: true,
         profile: { username: normalizeUsername(username) } as UserRegistryRecord,
-      });
+      };
     }
-    return firstValueFrom(
-      this.http.post<{ ok: boolean; profile: UserRegistryRecord }>(url, {
-        username: normalizeUsername(username),
-        password,
-      }),
-    );
+    try {
+      const result = await firstValueFrom(
+        this.http.post<{ ok: boolean; profile: UserRegistryRecord }>(url, {
+          username: normalizeUsername(username),
+          password,
+        }),
+      );
+      return { ...result, offline: false };
+    } catch (e) {
+      const status = e instanceof HttpErrorResponse ? e.status : 0;
+      if (status === 401 || status === 400) {
+        const err = new Error('AUTH_FAILED') as Error & { code?: string };
+        err.code = 'AUTH_FAILED';
+        throw err;
+      }
+      throw e;
+    }
   }
 
   async updateUser(username: string, patch: UpdateUserRegistryInput): Promise<UserRegistryRecord> {
