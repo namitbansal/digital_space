@@ -80,6 +80,8 @@ export interface VaultItem {
   customFields: CustomField[];
   attachments: AttachmentMeta[];
   attachmentIds?: string[];
+  /** When true (default), item is exported to Drive under Category/Encrypted. */
+  encryptOnDrive?: boolean;
   createdAt: string;
   updatedAt: string;
 }

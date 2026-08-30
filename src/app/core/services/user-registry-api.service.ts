@@ -8,40 +8,119 @@ import {
 } from '../models/user-registry.models';
 import { normalizeUsername } from '../utils/username';
 
+const LAN_HOST = /^\d{1,3}(\.\d{1,3}){3}$/;
+let cachedRemoteBase: string | null | undefined;
+
+function isLocalDevHost(host: string): boolean {
+  return host === 'localhost' || host === '127.0.0.1' || LAN_HOST.test(host);
+}
+
+function appBasePath(): string {
+  if (typeof document === 'undefined') return '/';
+  const base = document.querySelector('base')?.getAttribute('href') || '/';
+  return base.endsWith('/') ? base : `${base}/`;
+}
+
+/** `/api` on localhost (dev proxy). Optional `public/config/recovery-api.json` on production. */
+export async function resolveRecoveryApiBase(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (isLocalDevHost(window.location.hostname)) return '/api';
+
+  if (cachedRemoteBase !== undefined) return cachedRemoteBase;
+
+  try {
+    const res = await fetch(`${appBasePath()}config/recovery-api.json`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as { baseUrl?: string };
+      const url = String(data.baseUrl || '')
+        .trim()
+        .replace(/\/$/, '');
+      cachedRemoteBase = url || null;
+      return cachedRemoteBase;
+    }
+  } catch {
+    /* no remote API */
+  }
+
+  cachedRemoteBase = null;
+  return null;
+}
+
+export function recoveryApiPath(base: string, path: string): string {
+  const suffix = path.startsWith('/') ? path : `/${path}`;
+  if (base.startsWith('http://') || base.startsWith('https://')) {
+    return `${base.replace(/\/$/, '')}${suffix}`;
+  }
+  return `${base.replace(/\/$/, '')}${suffix}`;
+}
+
 @Injectable({ providedIn: 'root' })
 export class UserRegistryApiService {
   private readonly http = inject(HttpClient);
 
-  checkUsernameAvailable(username: string): Promise<{ available: boolean }> {
-    const u = normalizeUsername(username);
-    return firstValueFrom(this.http.get<{ available: boolean }>(`/api/users/${encodeURIComponent(u)}/available`));
+  private async apiUrl(path: string): Promise<string | null> {
+    const base = await resolveRecoveryApiBase();
+    if (!base) return null;
+    return recoveryApiPath(base, path);
   }
 
-  registerUser(input: RegisterUserInput): Promise<UserRegistryRecord> {
+  async checkUsernameAvailable(username: string): Promise<{ available: boolean }> {
+    const u = normalizeUsername(username);
+    const url = await this.apiUrl(`/users/${encodeURIComponent(u)}/available`);
+    if (!url) return { available: true };
+    return firstValueFrom(this.http.get<{ available: boolean }>(url));
+  }
+
+  async registerUser(input: RegisterUserInput): Promise<UserRegistryRecord> {
+    const url = await this.apiUrl('/users/register');
+    if (!url) {
+      const err = new Error('REGISTRY_OFFLINE') as Error & { code?: string };
+      err.code = 'REGISTRY_OFFLINE';
+      throw err;
+    }
     return firstValueFrom(
-      this.http.post<UserRegistryRecord>('/api/users/register', {
+      this.http.post<UserRegistryRecord>(url, {
         ...input,
         username: normalizeUsername(input.username),
       }),
     );
   }
 
-  lookupUser(username: string): Promise<UserRegistryRecord> {
+  async lookupUser(username: string): Promise<UserRegistryRecord> {
     const u = normalizeUsername(username);
-    return firstValueFrom(this.http.get<UserRegistryRecord>(`/api/users/${encodeURIComponent(u)}`));
+    const url = await this.apiUrl(`/users/${encodeURIComponent(u)}`);
+    if (!url) {
+      const err = new Error('REGISTRY_OFFLINE') as Error & { code?: string };
+      err.code = 'REGISTRY_OFFLINE';
+      throw err;
+    }
+    return firstValueFrom(this.http.get<UserRegistryRecord>(url));
   }
 
-  verifyLogin(username: string, password: string): Promise<{ ok: boolean; profile: UserRegistryRecord }> {
+  async verifyLogin(username: string, password: string): Promise<{ ok: boolean; profile: UserRegistryRecord }> {
+    const url = await this.apiUrl('/users/verify-login');
+    if (!url) {
+      return Promise.resolve({
+        ok: true,
+        profile: { username: normalizeUsername(username) } as UserRegistryRecord,
+      });
+    }
     return firstValueFrom(
-      this.http.post<{ ok: boolean; profile: UserRegistryRecord }>('/api/users/verify-login', {
+      this.http.post<{ ok: boolean; profile: UserRegistryRecord }>(url, {
         username: normalizeUsername(username),
         password,
       }),
     );
   }
 
-  updateUser(username: string, patch: UpdateUserRegistryInput): Promise<UserRegistryRecord> {
+  async updateUser(username: string, patch: UpdateUserRegistryInput): Promise<UserRegistryRecord> {
     const u = normalizeUsername(username);
-    return firstValueFrom(this.http.patch<UserRegistryRecord>(`/api/users/${encodeURIComponent(u)}`, patch));
+    const url = await this.apiUrl(`/users/${encodeURIComponent(u)}`);
+    if (!url) {
+      const err = new Error('REGISTRY_OFFLINE') as Error & { code?: string };
+      err.code = 'REGISTRY_OFFLINE';
+      throw err;
+    }
+    return firstValueFrom(this.http.patch<UserRegistryRecord>(url, patch));
   }
 }

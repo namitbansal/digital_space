@@ -84,6 +84,16 @@ export class DbService {
     await this.txDone(tx);
   }
 
+  async attachmentGet(id: string): Promise<EncryptedAttachmentRecord | undefined> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('attachments', 'readonly');
+      const req = tx.objectStore('attachments').get(id);
+      req.onsuccess = () => resolve(req.result as EncryptedAttachmentRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
   async attachmentListAll(): Promise<EncryptedAttachmentRecord[]> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {

@@ -487,6 +487,7 @@ export class VaultService {
         customFields: input.customFields ?? item.customFields,
         attachments: input.attachments ?? item.attachments,
         attachmentIds: (input.attachments ?? item.attachments ?? []).map((a) => a.id),
+        encryptOnDrive: input.encryptOnDrive ?? item.encryptOnDrive ?? true,
         updatedAt: ts,
       });
     } else {
@@ -505,6 +506,7 @@ export class VaultService {
         customFields: input.customFields || [],
         attachments: input.attachments || [],
         attachmentIds: (input.attachments || []).map((a) => a.id),
+        encryptOnDrive: input.encryptOnDrive ?? true,
         createdAt: ts,
         updatedAt: ts,
       };

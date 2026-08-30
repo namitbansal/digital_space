@@ -1,4 +1,5 @@
 import { Injectable, Injector, inject, signal } from '@angular/core';
+import { decryptBytes, encryptString } from '../crypto/aes';
 import { openVaultWithKey, readVaultRevision, readVaultUpdatedAt } from '../crypto/vault-crypto';
 import { GoogleAccountService } from '../auth/google-account.service';
 import { EncryptedAttachmentRecord, VaultSyncAccount } from '../models/vault.models';
@@ -10,6 +11,8 @@ import { nowIso } from '../utils/id';
 import { VaultService } from '../services/vault.service';
 import { DriveApiService } from './drive-api.service';
 import { AppLogger } from '../services/logger.util';
+import { driveCategoryForItem, driveItemFileName, itemEncryptOnDrive } from './drive-layout.util';
+import { VaultItem, Folder } from '../models/vault.models';
 
 export type SyncStatusKind = 'idle' | 'syncing' | 'ok' | 'error' | 'conflict' | 'offline';
 
@@ -238,6 +241,11 @@ export class SyncService {
 
       await this.drive.uploadVaultEnc(clientId, layout.rootId, envelope);
       await this.pushAttachments(clientId, layout.attachmentsId);
+      try {
+        await this.pushItemExports(clientId, layout.rootId);
+      } catch (e) {
+        AppLogger.warn('SyncService.pushItemExports failed (vault.enc backup still saved)', e);
+      }
       await this.vaultService().uploadRecoveryIfPossible();
       const syncedAt = nowIso();
       await this.vaultService().recordAudit({
@@ -246,7 +254,7 @@ export class SyncService {
         meta: { at: syncedAt },
       });
       await this.vaultService().updateSyncAccount({ driveFolderId: layout.rootId, lastSyncedAt: syncedAt }, { skipAudit: true });
-      this.setState({ status: 'ok', message: 'Synced to Google Drive (fully encrypted)', lastSyncedAt: syncedAt });
+      this.setState({ status: 'ok', message: 'Synced to Google Drive — vault + category folders updated', lastSyncedAt: syncedAt });
       AppLogger.info('Sync push complete', { syncedAt });
       return { ok: true };
     } catch (e) {
@@ -328,6 +336,64 @@ export class SyncService {
     for (const record of records) {
       if (record?.id && record.iv && record.ciphertext) {
         await this.drive.uploadAttachmentEnc(clientId, folderId, record);
+      }
+    }
+  }
+
+  /** Export each vault item into Category/Encrypted or Category/Plain on Drive. */
+  private async pushItemExports(clientId: string, rootId: string): Promise<void> {
+    const vault = this.session.vault;
+    const key = this.session.key;
+    if (!vault || !key) return;
+
+    for (const item of vault.items) {
+      await this.exportItemToDrive(clientId, rootId, item, vault.folders, key);
+    }
+  }
+
+  private async exportItemToDrive(
+    clientId: string,
+    rootId: string,
+    item: VaultItem,
+    folders: Folder[],
+    key: CryptoKey,
+  ): Promise<void> {
+    const encrypted = itemEncryptOnDrive(item);
+    const mode = encrypted ? 'Encrypted' : 'Plain';
+    const category = driveCategoryForItem(item, folders);
+    const folderId = await this.drive.ensureCategoryPath(clientId, rootId, category, mode);
+    const payload = {
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      description: item.description || '',
+      fields: item.fields,
+      customFields: item.customFields,
+      attachments: item.attachments,
+      encryptOnDrive: encrypted,
+      drivePath: `${category}/${mode}`,
+      updatedAt: item.updatedAt,
+    };
+    const fileName = driveItemFileName(item, encrypted);
+    if (encrypted) {
+      const { iv, ciphertext } = await encryptString(key, JSON.stringify(payload));
+      await this.drive.uploadPlainJson(clientId, folderId, fileName, { v: 1, iv, ciphertext });
+    } else {
+      await this.drive.uploadPlainJson(clientId, folderId, fileName, payload);
+    }
+
+    const attachments = item.attachments || [];
+    if (!attachments.length) return;
+
+    const filesFolderId = await this.drive.ensureChildFolder(clientId, folderId, 'files');
+    for (const meta of attachments) {
+      const record = await this.db.attachmentGet(meta.id);
+      if (!record?.iv || !record.ciphertext) continue;
+      if (encrypted) {
+        await this.drive.uploadAttachmentEnc(clientId, filesFolderId, record);
+      } else {
+        const bytes = await decryptBytes(key, record.iv, record.ciphertext);
+        await this.drive.uploadPlainBytes(clientId, filesFolderId, meta.fileName, bytes, meta.mimeType);
       }
     }
   }

@@ -143,118 +143,51 @@
     }
 
     <div class="stage" [attr.data-view]="view">
-      @if (view === 'dash') {
-        <section class="dashboard dashboard-home">
-          <div class="dashboard-home__head">
-            <div>
-              <h2 class="dashboard-home__title">{{ profileVaultTitle() }}</h2>
-              <p class="dashboard-home__sub">Your items, categories, and documents for this profile.</p>
+      @if (view === 'dash' || view === 'categories') {
+        <section class="dashboard dashboard-home" [class.dashboard-home--categories]="view === 'categories'">
+          @if (view === 'dash') {
+            <div class="dashboard-home__head">
+              <div>
+                <h2 class="dashboard-home__title">{{ profileVaultTitle() }}</h2>
+                <p class="dashboard-home__sub">Pick a category below, or use quick links.</p>
+              </div>
             </div>
-          </div>
 
-          <div class="dash-grid">
-            <div class="dash-tile">
-              <h3>Items</h3>
-              <strong>{{ totalCount }}</strong>
+            <nav class="dash-quick-nav" aria-label="Quick navigation">
+              <button type="button" class="dash-quick-nav__btn" (click)="openAllItems()">
+                <app-icon icon="key"></app-icon>
+                <span class="dash-quick-nav__label">All items</span>
+                <strong>{{ totalCount }}</strong>
+              </button>
+              <button type="button" class="dash-quick-nav__btn" (click)="openCategoriesSection()">
+                <app-icon icon="grid"></app-icon>
+                <span class="dash-quick-nav__label">Categories</span>
+                <strong>{{ categoryCount }}</strong>
+              </button>
+              <button type="button" class="dash-quick-nav__btn" (click)="openDocumentsView()">
+                <app-icon icon="file"></app-icon>
+                <span class="dash-quick-nav__label">Documents</span>
+                <strong>{{ documentCount }}</strong>
+              </button>
+            </nav>
+          } @else {
+            <div class="dashboard-home__head">
+              <h2 class="dashboard-home__title">Categories</h2>
+              <p class="dashboard-home__sub">Choose a category to browse items.</p>
             </div>
-            <div class="dash-tile">
-              <h3>Categories</h3>
-              <strong>{{ categoryCount }}</strong>
-            </div>
-            <div class="dash-tile">
-              <h3>Documents</h3>
-              <strong>{{ documentCount }}</strong>
-            </div>
-          </div>
+          }
 
-          <div class="dashboard-section">
+          <div class="dashboard-section dashboard-section--primary">
             <div class="dashboard-section__head">
               <h3 class="dashboard-section__title">
                 <app-icon icon="grid"></app-icon>
-                Category
+                {{ view === 'dash' ? 'Browse by category' : 'All categories' }}
               </h3>
-            </div>
-            <div class="dash-grid dash-grid--categories">
-              @for (c of categoryBars; track c.id; let i = $index) {
-                <article class="category-card">
-                  <button type="button" class="category-card__main" (click)="openCategory(c.id)">
-                    <span class="category-card__icon" [attr.data-tone]="i % 5">
-                      <app-icon [icon]="c.icon"></app-icon>
-                    </span>
-                    <span class="category-card__text">
-                      <span class="category-card__name">{{ c.label }}</span>
-                      <span class="category-card__meta">
-                        {{ c.count }} {{ c.count === 1 ? 'item' : 'items' }}
-                      </span>
-                    </span>
-                    <span class="category-card__arrow" aria-hidden="true">
-                      <app-icon icon="arrow-left"></app-icon>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="category-card__remove category-card__remove--locked"
-                    (click)="onBuiltInCategoryRemove(c.label, $event)"
-                    [attr.aria-label]="'Remove ' + c.label"
-                    title="Built-in category — cannot be removed"
-                  >
-                    <app-icon icon="trash"></app-icon>
-                  </button>
-                </article>
+              @if (view === 'dash') {
+                <button type="button" class="btn btn--ghost btn--sm" (click)="openCategoriesSection()">See all</button>
               }
-              @for (f of customFolderBars; track f.id; let i = $index) {
-                <article class="category-card">
-                  <button type="button" class="category-card__main" (click)="openCustomFolder(f.id)">
-                    <span class="category-card__icon" [attr.data-tone]="(i + categoryBars.length) % 5">
-                      <app-icon icon="folder"></app-icon>
-                    </span>
-                    <span class="category-card__text">
-                      <span class="category-card__name">{{ f.name }}</span>
-                      <span class="category-card__meta">
-                        {{ f.count }} {{ f.count === 1 ? 'item' : 'items' }}
-                      </span>
-                    </span>
-                    <span class="category-card__arrow" aria-hidden="true">
-                      <app-icon icon="arrow-left"></app-icon>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="category-card__remove"
-                    (click)="deleteCustomCategory(f.id, $event)"
-                    [attr.aria-label]="'Remove ' + f.name"
-                    title="Remove category"
-                  >
-                    <app-icon icon="trash"></app-icon>
-                  </button>
-                </article>
-              }
-              <article class="category-card category-card--none">
-                <button type="button" class="category-card__main" (click)="openNoneCategory()">
-                  <span class="category-card__icon" [attr.data-tone]="categoryBars.length % 5">
-                    <app-icon icon="sparkles"></app-icon>
-                  </span>
-                  <span class="category-card__text">
-                    <span class="category-card__name">None</span>
-                    <span class="category-card__meta">
-                      {{ noneCategoryCount }} {{ noneCategoryCount === 1 ? 'item' : 'items' }}
-                    </span>
-                  </span>
-                  <span class="category-card__arrow" aria-hidden="true">
-                    <app-icon icon="arrow-left"></app-icon>
-                  </span>
-                </button>
-              </article>
-              <button type="button" class="category-card category-card--add" (click)="openAddCategoryModal()">
-                <span class="category-card__add-icon">
-                  <app-icon icon="plus"></app-icon>
-                </span>
-                <span class="category-card__add-text">
-                  <strong>Add new category</strong>
-                  <span>Create your own — e.g. Insurance, Work</span>
-                </span>
-              </button>
             </div>
+            <ng-container *ngTemplateOutlet="categoryGrid" />
           </div>
         </section>
       } @else {
@@ -271,7 +204,11 @@
             </button>
           } @empty {
             <div class="empty-state">
-              <p>No items yet</p>
+              @if (typeFilter === documentsFilter) {
+                <p>No documents yet — add files when creating or editing an item.</p>
+              } @else {
+                <p>No items yet</p>
+              }
               <button class="btn btn--primary" type="button" (click)="openNew()">
                 <app-icon icon="plus"></app-icon>
                 <span>Add item</span>
@@ -292,6 +229,13 @@
                 {{ typeLabel(selected.type) }}
               </p>
               <h2>{{ selected.title }}</h2>
+              <p class="detail-head__drive">
+                <app-icon [icon]="selected.encryptOnDrive === false ? 'eye' : 'lock'"></app-icon>
+                {{ driveLabel(selected) }}
+              </p>
+              @if (copyHint) {
+                <p class="detail-head__copy-hint">{{ copyHint }}</p>
+              }
               <div class="detail-head__actions">
                 <button class="btn btn--primary" type="button" (click)="openEdit()">
                   <app-icon icon="pencil"></app-icon>
@@ -303,19 +247,43 @@
                 </button>
               </div>
             </div>
-            @for (f of fieldEntries(selected); track f.label) {
-              <div class="field">
+            @for (f of fieldEntries(selected); track f.key) {
+              <div class="field field--detail">
                 <label>{{ f.label }}</label>
-                <input [type]="f.secret ? 'password' : 'text'" [value]="f.value" readonly />
+                @if (f.multiline) {
+                  <div class="field__value-text field__value-text--block">{{ f.value }}</div>
+                } @else if (f.secret) {
+                  <div class="field__row">
+                    <div class="field__value-text" [class.is-masked]="isFieldHidden(f.key)">
+                      {{ isFieldHidden(f.key) ? '••••••••' : f.value }}
+                    </div>
+                    <button type="button" class="btn btn--ghost btn--sm" (click)="toggleFieldHide(f.key)">
+                      {{ isFieldHidden(f.key) ? 'Show' : 'Hide' }}
+                    </button>
+                    <button type="button" class="btn btn--ghost btn--sm" (click)="copyFieldValue(f.value)">Copy</button>
+                  </div>
+                } @else {
+                  <div class="field__row">
+                    <div class="field__value-text">{{ f.value }}</div>
+                    <button type="button" class="btn btn--ghost btn--sm" (click)="copyFieldValue(f.value)">Copy</button>
+                  </div>
+                }
               </div>
             }
-            @for (c of selected.customFields; track $index) {
-              @if (c.label || c.value) {
-                <div class="field">
-                  <label>{{ c.label || 'Custom field' }}</label>
-                  <input [type]="c.secret ? 'password' : 'text'" [value]="c.value" readonly />
+            @for (c of customFieldEntries(selected); track c.key) {
+              <div class="field field--detail">
+                <label>{{ c.label }}</label>
+                <div class="field__row">
+                  <div class="field__value-text" [class.is-masked]="c.secret && isFieldHidden(c.key)">
+                    {{ c.secret && isFieldHidden(c.key) ? '••••••••' : c.value }}
+                  </div>
+                  @if (c.secret) {
+                    <button type="button" class="btn btn--ghost btn--sm" (click)="toggleFieldHide(c.key)">
+                      {{ isFieldHidden(c.key) ? 'Show' : 'Hide' }}
+                    </button>
+                  }
                 </div>
-              }
+              </div>
             }
             @if (selected.attachments.length) {
               <div class="attachments-block">
@@ -323,12 +291,27 @@
                   <app-icon icon="file"></app-icon>
                   Documents
                 </h3>
+                @if (detailLoading) {
+                  <p class="attachments-block__loading">Loading previews…</p>
+                }
                 @for (a of selected.attachments; track a.id) {
                   <div class="attachment-row">
                     <app-icon icon="file"></app-icon>
                     <span>{{ a.fileName }}</span>
                     <span class="attachment-row__size">{{ formatBytes(a.size) }}</span>
+                    <button type="button" class="btn btn--ghost btn--sm" (click)="openAttachment(a)">Open</button>
                   </div>
+                  @if (attachmentPreviewUrls[a.id]) {
+                    <div class="attachment-preview">
+                      <img [src]="attachmentPreviewUrls[a.id]" [alt]="a.fileName" />
+                    </div>
+                  }
+                  @if (attachmentTextContent[a.id]) {
+                    <pre class="attachment-text">{{ attachmentTextContent[a.id] }}</pre>
+                  }
+                  @if (attachmentPdfUrls[a.id]) {
+                    <iframe class="attachment-pdf" [src]="attachmentPdfUrls[a.id]" [title]="a.fileName"></iframe>
+                  }
                 }
               </div>
             }
@@ -337,6 +320,84 @@
       }
     </div>
   </main>
+
+  <ng-template #categoryGrid>
+    <div class="dash-grid dash-grid--categories">
+      @for (c of categoryBars; track c.id; let i = $index) {
+        <article class="category-card">
+          <button type="button" class="category-card__main" (click)="openCategory(c.id)">
+            <span class="category-card__icon" [attr.data-tone]="i % 5">
+              <app-icon [icon]="c.icon"></app-icon>
+            </span>
+            <span class="category-card__text">
+              <span class="category-card__name">{{ c.label }}</span>
+              <span class="category-card__meta">{{ c.count }} {{ c.count === 1 ? 'item' : 'items' }}</span>
+            </span>
+            <span class="category-card__arrow" aria-hidden="true">
+              <app-icon icon="arrow-left"></app-icon>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="category-card__remove category-card__remove--locked"
+            (click)="onBuiltInCategoryRemove(c.label, $event)"
+            [attr.aria-label]="'Remove ' + c.label"
+            title="Built-in category — cannot be removed"
+          >
+            <app-icon icon="trash"></app-icon>
+          </button>
+        </article>
+      }
+      @for (f of customFolderBars; track f.id; let i = $index) {
+        <article class="category-card">
+          <button type="button" class="category-card__main" (click)="openCustomFolder(f.id)">
+            <span class="category-card__icon" [attr.data-tone]="(i + categoryBars.length) % 5">
+              <app-icon icon="folder"></app-icon>
+            </span>
+            <span class="category-card__text">
+              <span class="category-card__name">{{ f.name }}</span>
+              <span class="category-card__meta">{{ f.count }} {{ f.count === 1 ? 'item' : 'items' }}</span>
+            </span>
+            <span class="category-card__arrow" aria-hidden="true">
+              <app-icon icon="arrow-left"></app-icon>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="category-card__remove"
+            (click)="deleteCustomCategory(f.id, $event)"
+            [attr.aria-label]="'Remove ' + f.name"
+            title="Remove category"
+          >
+            <app-icon icon="trash"></app-icon>
+          </button>
+        </article>
+      }
+      <article class="category-card category-card--none">
+        <button type="button" class="category-card__main" (click)="openNoneCategory()">
+          <span class="category-card__icon" [attr.data-tone]="categoryBars.length % 5">
+            <app-icon icon="sparkles"></app-icon>
+          </span>
+          <span class="category-card__text">
+            <span class="category-card__name">None</span>
+            <span class="category-card__meta">{{ noneCategoryCount }} {{ noneCategoryCount === 1 ? 'item' : 'items' }}</span>
+          </span>
+          <span class="category-card__arrow" aria-hidden="true">
+            <app-icon icon="arrow-left"></app-icon>
+          </span>
+        </button>
+      </article>
+      <button type="button" class="category-card category-card--add" (click)="openAddCategoryModal()">
+        <span class="category-card__add-icon">
+          <app-icon icon="plus"></app-icon>
+        </span>
+        <span class="category-card__add-text">
+          <strong>Add new category</strong>
+          <span>Create your own — e.g. Insurance, Work</span>
+        </span>
+      </button>
+    </div>
+  </ng-template>
 </div>
 
 @if (showEditor) {
@@ -440,6 +501,19 @@
         <label>Title</label>
         <input [(ngModel)]="draftTitle" name="draftTitle" placeholder="e.g. Gmail, Netflix, SBI" />
       </div>
+
+      <label class="encrypt-drive-pill" [class.is-on]="draftEncryptOnDrive">
+        <input type="checkbox" [(ngModel)]="draftEncryptOnDrive" name="draftEncryptOnDrive" />
+        <app-icon [icon]="draftEncryptOnDrive ? 'lock' : 'eye'"></app-icon>
+        <span>
+          <strong>Encrypt this item on Google Drive?</strong>
+          <small>{{
+            draftEncryptOnDrive
+              ? 'Saved under Category/Encrypted/ on Drive (passwords default to this)'
+              : 'Saved as readable JSON + files under Category/Plain/ on Drive'
+          }}</small>
+        </span>
+      </label>
 
       <div class="editor-section">
         @for (f of draftFieldDefs(); track f.name) {

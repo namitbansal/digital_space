@@ -1,4 +1,5 @@
-import { Component, ElementRef, EventEmitter, HostListener, OnInit, Output, ViewChild, inject } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { emptyFieldsForType, getItemType, listItemTypes } from '../../core/items/item-registry';
 import { AttachmentMeta, CustomField, Folder, Profile, VaultItem } from '../../core/models/vault.models';
@@ -6,6 +7,7 @@ import { AttachmentService } from '../../core/services/attachment.service';
 import { VaultService } from '../../core/services/vault.service';
 import { GoogleDriveLinkService } from '../../core/auth/google-drive-link.service';
 import { LoggerService } from '../../core/services/logger.util';
+import { defaultEncryptOnDriveForType } from '../../core/sync/drive-layout.util';
 import { AccountSettingsComponent } from '../account-settings/account-settings.component';
 import { ActivityHistoryComponent } from '../activity-history/activity-history.component';
 import { GuidanceId } from '../../core/constants/page-guidance';
@@ -13,11 +15,12 @@ import { IconComponent } from '../../shared/icon/icon.component';
 import { GuidancePanelComponent } from '../../shared/guidance-panel/guidance-panel.component';
 
 const NONE_CATEGORY_ID = '__none__';
+const DOCUMENTS_FILTER = '__documents__';
 const SEARCH_MIN_LENGTH = 2;
 
 type CategoryBar = { id: string; icon: string; label: string; count: number };
 type CustomFolderBar = { id: string; name: string; count: number };
-type ShellView = 'dash' | 'list' | 'detail';
+type ShellView = 'dash' | 'categories' | 'list' | 'detail';
 
 const PROFILE_RELATIONSHIPS = [
   { value: 'self', label: 'Me' },
@@ -31,15 +34,16 @@ const PROFILE_RELATIONSHIPS = [
 @Component({
   selector: 'app-shell',
   standalone: true,
-  imports: [FormsModule, IconComponent, AccountSettingsComponent, ActivityHistoryComponent, GuidancePanelComponent],
+  imports: [FormsModule, NgTemplateOutlet, IconComponent, AccountSettingsComponent, ActivityHistoryComponent, GuidancePanelComponent],
   templateUrl: './shell.component.html',
   styleUrl: './shell.component.css',
 })
-export class ShellComponent implements OnInit {
+export class ShellComponent implements OnInit, OnDestroy {
   private readonly vault = inject(VaultService);
   private readonly attachments = inject(AttachmentService);
   private readonly googleLink = inject(GoogleDriveLinkService);
   private readonly log = inject(LoggerService);
+  private readonly cdr = inject(ChangeDetectorRef);
   readonly profileRelationships = PROFILE_RELATIONSHIPS;
 
   @ViewChild('docInput') docInput?: ElementRef<HTMLInputElement>;
@@ -72,6 +76,7 @@ export class ShellComponent implements OnInit {
   customFolderBars: CustomFolderBar[] = [];
   noneCategoryCount = 0;
   readonly noneCategoryId = NONE_CATEGORY_ID;
+  readonly documentsFilter = DOCUMENTS_FILTER;
 
   showConfirmModal = false;
   confirmStep = 1;
@@ -96,10 +101,18 @@ export class ShellComponent implements OnInit {
   profileEditingId: string | null = null;
   categoryName = '';
   categoryError = '';
+  draftEncryptOnDrive = true;
+  hiddenFields = new Set<string>();
+  attachmentPreviewUrls: Record<string, string> = {};
+  attachmentTextContent: Record<string, string> = {};
+  attachmentPdfUrls: Record<string, string> = {};
+  detailLoading = false;
+  copyHint = '';
 
   get shellGuidanceId(): GuidanceId | null {
     if (this.showEditor || this.showSettingsModal) return null;
     if (this.view === 'dash') return 'shell-dash';
+    if (this.view === 'categories') return 'shell-dash';
     if (this.view === 'list') return 'shell-list';
     if (this.view === 'detail') return 'shell-detail';
     return null;
@@ -127,6 +140,10 @@ export class ShellComponent implements OnInit {
     void this.resumeGoogleOAuth();
   }
 
+  ngOnDestroy(): void {
+    this.clearDetailPreviews();
+  }
+
   private async resumeGoogleOAuth(): Promise<void> {
     const resume = await this.googleLink.resumePendingConnect();
     if (!resume) {
@@ -151,6 +168,8 @@ export class ShellComponent implements OnInit {
       .filter((i) => {
         if (this.typeFilter === NONE_CATEGORY_ID) {
           if (!this.isUncategorized(i)) return false;
+        } else if (this.typeFilter === DOCUMENTS_FILTER) {
+          if (!(i.attachments?.length)) return false;
         } else if (this.typeFilter) {
           if (i.type !== this.typeFilter) return false;
           if (i.folderIds?.length) return false;
@@ -202,11 +221,53 @@ export class ShellComponent implements OnInit {
   fieldEntries(item: VaultItem) {
     return getItemType(item.type)
       .fields.map((f) => ({
+        key: `f:${f.name}`,
         label: f.label,
         value: item.fields?.[f.name] || '',
         secret: f.type === 'password' || f.type === 'multiline-secret',
+        multiline: f.type === 'textarea' || f.type === 'multiline-secret',
       }))
       .filter((x) => x.value);
+  }
+
+  customFieldEntries(item: VaultItem) {
+    return (item.customFields || [])
+      .map((c, index) => ({
+        key: `c:${index}`,
+        label: c.label || 'Custom field',
+        value: c.value,
+        secret: Boolean(c.secret),
+        multiline: false,
+      }))
+      .filter((x) => x.label || x.value);
+  }
+
+  isFieldHidden(key: string): boolean {
+    return this.hiddenFields.has(key);
+  }
+
+  toggleFieldHide(key: string): void {
+    if (this.hiddenFields.has(key)) this.hiddenFields.delete(key);
+    else this.hiddenFields.add(key);
+  }
+
+  async copyFieldValue(value: string): Promise<void> {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      this.copyHint = 'Copied';
+    } catch {
+      this.copyHint = 'Could not copy';
+    }
+    this.cdr.markForCheck();
+    window.setTimeout(() => {
+      this.copyHint = '';
+      this.cdr.markForCheck();
+    }, 1500);
+  }
+
+  driveLabel(item: VaultItem): string {
+    return item.encryptOnDrive === false ? 'Plain on Drive' : 'Encrypted on Drive';
   }
 
   draftFieldDefs() {
@@ -271,6 +332,8 @@ export class ShellComponent implements OnInit {
   get pageTitle(): string {
     if (this.view === 'detail' && this.selected) return this.selected.title;
     if (this.view === 'list' && this.typeFilter === NONE_CATEGORY_ID) return 'None';
+    if (this.view === 'list' && this.typeFilter === DOCUMENTS_FILTER) return 'Documents';
+    if (this.view === 'categories') return 'Categories';
     if (this.view === 'list' && this.folderId) return this.activeFolderName;
     if (this.view === 'list' && this.typeFilter) return this.typeLabel(this.typeFilter);
     if (this.view === 'dash') return '';
@@ -368,6 +431,7 @@ export class ShellComponent implements OnInit {
     this.query = '';
     this.showSearch = false;
     this.refresh();
+    void this.loadDetailPreviews();
   }
 
   onSearchKeydown(event: KeyboardEvent): void {
@@ -391,6 +455,7 @@ export class ShellComponent implements OnInit {
 
   back(): void {
     if (this.view === 'detail') {
+      this.clearDetailPreviews();
       this.selectedId = null;
       this.view = this.typeFilter || this.folderId ? 'list' : 'dash';
       return;
@@ -398,6 +463,12 @@ export class ShellComponent implements OnInit {
     if (this.view === 'list') {
       this.typeFilter = '';
       this.folderId = '';
+      this.view = 'dash';
+      this.clearDetailPreviews();
+      this.refresh();
+      return;
+    }
+    if (this.view === 'categories') {
       this.view = 'dash';
       this.refresh();
     }
@@ -408,6 +479,34 @@ export class ShellComponent implements OnInit {
     this.folderId = '';
     this.selectedId = null;
     this.view = 'dash';
+    this.clearDetailPreviews();
+    this.refresh();
+  }
+
+  openAllItems(): void {
+    this.typeFilter = '';
+    this.folderId = '';
+    this.selectedId = null;
+    this.view = 'list';
+    this.clearDetailPreviews();
+    this.refresh();
+  }
+
+  openCategoriesSection(): void {
+    this.view = 'categories';
+    this.typeFilter = '';
+    this.folderId = '';
+    this.selectedId = null;
+    this.clearDetailPreviews();
+    this.refresh();
+  }
+
+  openDocumentsView(): void {
+    this.typeFilter = DOCUMENTS_FILTER;
+    this.folderId = '';
+    this.selectedId = null;
+    this.view = 'list';
+    this.clearDetailPreviews();
     this.refresh();
   }
 
@@ -436,8 +535,58 @@ export class ShellComponent implements OnInit {
   }
 
   selectItem(id: string): void {
+    this.clearDetailPreviews();
     this.selectedId = id;
     this.view = 'detail';
+    this.hiddenFields.clear();
+    void this.loadDetailPreviews();
+  }
+
+  private clearDetailPreviews(): void {
+    for (const url of Object.values(this.attachmentPreviewUrls)) URL.revokeObjectURL(url);
+    for (const url of Object.values(this.attachmentPdfUrls)) URL.revokeObjectURL(url);
+    this.attachmentPreviewUrls = {};
+    this.attachmentTextContent = {};
+    this.attachmentPdfUrls = {};
+    this.hiddenFields.clear();
+  }
+
+  private async loadDetailPreviews(): Promise<void> {
+    const item = this.selected;
+    if (!item?.attachments?.length) {
+      this.detailLoading = false;
+      return;
+    }
+    this.detailLoading = true;
+    this.cdr.markForCheck();
+    for (const att of item.attachments) {
+      try {
+        if (this.attachments.isImage(att)) {
+          const url = await this.attachments.createObjectUrl(att.id, att.mimeType);
+          this.attachmentPreviewUrls = { ...this.attachmentPreviewUrls, [att.id]: url };
+        } else if (this.attachments.isText(att)) {
+          const text = await this.attachments.loadText(att.id);
+          this.attachmentTextContent = { ...this.attachmentTextContent, [att.id]: text };
+        } else if (this.attachments.isPdf(att)) {
+          const url = await this.attachments.createObjectUrl(att.id, 'application/pdf');
+          this.attachmentPdfUrls = { ...this.attachmentPdfUrls, [att.id]: url };
+        }
+      } catch {
+        // Preview unavailable — attachment row still shows filename.
+      }
+    }
+    this.detailLoading = false;
+    this.cdr.markForCheck();
+  }
+
+  async openAttachment(att: AttachmentMeta): Promise<void> {
+    try {
+      const url = await this.attachments.createObjectUrl(att.id, att.mimeType);
+      window.open(url, '_blank', 'noopener');
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      // ignore
+    }
   }
 
   openNew(): void {
@@ -449,6 +598,7 @@ export class ShellComponent implements OnInit {
     this.draftCustom = [];
     this.draftAttachments = [];
     this.draftFolderId = this.folderId || '';
+    this.draftEncryptOnDrive = defaultEncryptOnDriveForType(this.draftType);
     this.editorError = '';
   }
 
@@ -472,6 +622,7 @@ export class ShellComponent implements OnInit {
     this.draftCustom = (item.customFields || []).map((c) => ({ ...c }));
     this.draftAttachments = [...(item.attachments || [])];
     this.draftFolderId = item.folderIds?.[0] || '';
+    this.draftEncryptOnDrive = item.encryptOnDrive !== false;
     this.editorError = '';
   }
 
@@ -544,6 +695,9 @@ export class ShellComponent implements OnInit {
 
   onTypeChange(): void {
     this.draftFields = emptyFieldsForType(this.draftType);
+    if (!this.editingItemId) {
+      this.draftEncryptOnDrive = defaultEncryptOnDriveForType(this.draftType);
+    }
   }
 
   addCustomField(): void {
@@ -710,11 +864,13 @@ export class ShellComponent implements OnInit {
       fields: { ...this.draftFields },
       customFields: this.draftCustom.filter((c) => c.label.trim() || c.value.trim()),
       attachments: [...this.draftAttachments],
+      encryptOnDrive: this.draftEncryptOnDrive,
     });
     this.closeEditor();
     this.selectedId = item.id;
     this.view = 'detail';
     this.refresh();
+    void this.loadDetailPreviews();
   }
 
   deleteSelected(): void {

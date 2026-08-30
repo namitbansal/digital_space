@@ -48,8 +48,54 @@ export class DriveApiService {
     const rootId = scope ? await this.ensureChildFolder(clientId, appRootId, scope) : appRootId;
     const attachmentsId = await this.ensureChildFolder(clientId, rootId, 'attachments');
     const backupsId = await this.ensureChildFolder(clientId, rootId, 'backups');
-    const layout = { rootId, attachmentsId, backupsId, appRootId };
-    return layout;
+    return { rootId, attachmentsId, backupsId, appRootId };
+  }
+
+  /** Category folder with Encrypted or Plain subfolder — mirrors app categories on Drive. */
+  async ensureCategoryPath(
+    clientId: string,
+    rootId: string,
+    category: string,
+    mode: 'Encrypted' | 'Plain',
+  ): Promise<string> {
+    const categoryId = await this.ensureChildFolder(clientId, rootId, category);
+    return this.ensureChildFolder(clientId, categoryId, mode);
+  }
+
+  async uploadPlainJson(clientId: string, parentId: string, name: string, object: unknown): Promise<void> {
+    await this.uploadMultipart(clientId, parentId, name, JSON.stringify(object, null, 2), 'application/json');
+  }
+
+  async uploadPlainBytes(
+    clientId: string,
+    parentId: string,
+    name: string,
+    bytes: Uint8Array,
+    mimeType: string,
+  ): Promise<void> {
+    const existing = await this.findFileInFolder(clientId, parentId, name);
+    const token = await this.google.ensureAccessToken(clientId);
+    const contentType = mimeType || 'application/octet-stream';
+    if (existing) {
+      const res = await fetch(`${UPLOAD}/files/${existing.id}?uploadType=media`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
+        body: bytes as BlobPart,
+      });
+      if (!res.ok) throw new Error(`Upload failed ${res.status}`);
+      return;
+    }
+    const created = await this.driveFetch<{ id: string }>(`${DRIVE}/files?fields=id`, {
+      method: 'POST',
+      headers: await this.authHeaders(clientId),
+      body: JSON.stringify({ name, parents: [parentId] }),
+    });
+    const res = await fetch(`${UPLOAD}/files/${created.id}?uploadType=media`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
+      body: bytes as BlobPart,
+    });
+    if (!res.ok) throw new Error(`Upload failed ${res.status}`);
   }
 
   /** Folders under an existing vault root (scoped or legacy). */
@@ -159,7 +205,7 @@ export class DriveApiService {
     return created.id;
   }
 
-  private async ensureChildFolder(clientId: string, parentId: string, name: string): Promise<string> {
+  async ensureChildFolder(clientId: string, parentId: string, name: string): Promise<string> {
     const headers = await this.authHeaders(clientId);
     const q = encodeURIComponent(
       `name='${name}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
@@ -189,16 +235,26 @@ export class DriveApiService {
   }
 
   private async uploadJsonFile(clientId: string, parentId: string, name: string, object: unknown): Promise<void> {
+    await this.uploadMultipart(clientId, parentId, name, JSON.stringify(object), 'application/json');
+  }
+
+  private async uploadMultipart(
+    clientId: string,
+    parentId: string,
+    name: string,
+    body: string,
+    mimeType: string,
+  ): Promise<void> {
     const existing = await this.findFileInFolder(clientId, parentId, name);
     const metadata = { name, parents: existing ? undefined : [parentId] };
     const boundary = 'vaultsync';
-    const body =
+    const payload =
       `--${boundary}\r\n` +
       'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
       `${JSON.stringify(existing ? { name } : metadata)}\r\n` +
       `--${boundary}\r\n` +
-      'Content-Type: application/json\r\n\r\n' +
-      `${JSON.stringify(object)}\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n` +
+      `${body}\r\n` +
       `--${boundary}--`;
 
     const token = await this.google.ensureAccessToken(clientId);
@@ -213,7 +269,7 @@ export class DriveApiService {
         Authorization: `Bearer ${token}`,
         'Content-Type': `multipart/related; boundary=${boundary}`,
       },
-      body,
+      body: payload,
     });
     if (!res.ok) throw new Error(`Upload failed ${res.status}`);
   }

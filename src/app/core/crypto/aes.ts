@@ -37,3 +37,14 @@ export async function encryptBytes(key: CryptoKey, bytes: Uint8Array) {
     ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
   };
 }
+
+export async function decryptBytes(key: CryptoKey, ivB64: string, ciphertextB64: string): Promise<Uint8Array> {
+  const iv = base64ToBytes(ivB64);
+  const data = base64ToBytes(ciphertextB64);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    key,
+    data as BufferSource,
+  );
+  return new Uint8Array(plainBuf);
+}
