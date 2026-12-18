@@ -1,28 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Personal Vault">
   <defs>
-    <linearGradient id="bg" x1="24" y1="10" x2="104" y2="118" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#1e3a8a"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4f8fb"/>
+      <stop offset="55%" stop-color="#dfe7ee"/>
+      <stop offset="100%" stop-color="#cfd8df"/>
     </linearGradient>
-    <linearGradient id="door" x1="40" y1="32" x2="88" y2="96" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e293b"/>
-      <stop offset="100%" stop-color="#0f172a"/>
+    <linearGradient id="door" x1="28" y1="22" x2="100" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#c5ccd2"/>
+      <stop offset="100%" stop-color="#8b949c"/>
     </linearGradient>
-    <linearGradient id="rim" x1="36" y1="28" x2="92" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e2e8f0"/>
-      <stop offset="100%" stop-color="#94a3b8"/>
-    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="62" r="58" gradientUnits="userSpaceOnUse">
+      <stop offset="55%" stop-color="#8adff4" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#8adff4" stop-opacity="0.45"/>
+    </radialGradient>
   </defs>
-  <!-- App tile -->
   <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <!-- Vault body -->
-  <rect x="30" y="34" width="68" height="62" rx="10" fill="url(#door)" stroke="url(#rim)" stroke-width="3"/>
-  <!-- Vault door seam -->
-  <path d="M64 40v50" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
-  <!-- Lock dial -->
-  <circle cx="64" cy="64" r="16" fill="#0f172a" stroke="url(#rim)" stroke-width="2.5"/>
-  <circle cx="64" cy="64" r="5" fill="#cbd5e1"/>
-  <path d="M64 52v6" stroke="#e2e8f0" stroke-width="2.5" stroke-linecap="round"/>
-  <!-- Handle -->
-  <rect x="78" y="60" width="10" height="8" rx="2" fill="url(#rim)"/>
+  <circle cx="64" cy="62" r="58" fill="url(#glow)"/>
+  <circle cx="64" cy="62" r="52" fill="none" stroke="#b7eaf2" stroke-width="2.2" opacity="0.7"/>
+  <circle cx="64" cy="62" r="46" fill="none" stroke="#8adff4" stroke-width="3"/>
+  <circle cx="64" cy="62" r="40" fill="none" stroke="#99e6f0" stroke-width="2" opacity="0.85"/>
+  <circle cx="64" cy="62" r="34" fill="url(#door)" stroke="#e8eef2" stroke-width="3"/>
+  <circle cx="64" cy="62" r="24" fill="none" stroke="#aeb6bc" stroke-width="2"/>
+  <circle cx="64" cy="62" r="7.5" fill="#24343c"/>
+  <circle cx="64" cy="62" r="2.8" fill="#d4dbe1"/>
+  <path d="M64 46.5v8.5M81.5 62h-8.5M64 77.5v-8.5M46.5 62h8.5" stroke="#6b7280" stroke-width="2.2" stroke-linecap="round"/>
 </svg>

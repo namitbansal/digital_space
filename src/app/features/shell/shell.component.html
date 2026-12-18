@@ -783,6 +783,10 @@
           (keyup.enter)="saveCategory()"
         />
       </div>
+      <label class="recovery-code-confirm">
+        <input type="checkbox" [(ngModel)]="categoryShared" name="categoryShared" />
+        <span>Show this category for every family member</span>
+      </label>
       @if (categoryError) {
         <p class="auth-error">{{ categoryError }}</p>
       }

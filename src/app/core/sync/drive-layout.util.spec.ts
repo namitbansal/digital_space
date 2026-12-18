@@ -36,6 +36,7 @@ describe('app-aligned Drive paths', () => {
   ];
   const folders: Folder[] = [
     { id: 'f-lic', name: 'LIC', profileId: 'p1', createdAt: '' },
+    { id: 'f-all', name: 'Insurance', profileId: '', createdAt: '' },
   ];
 
   it('uses item type label for built-in categories (same as app home)', () => {
@@ -51,6 +52,17 @@ describe('app-aligned Drive paths', () => {
   it('uses None for custom-type items without a folder', () => {
     const misc = item({ id: '3', type: 'custom', title: 'Misc' });
     expect(appCategoryLabelForItem(misc, folders)).toBe('None');
+  });
+
+  it('uses a shared family category on any profile', () => {
+    const spouseDoc = item({
+      id: '4',
+      type: 'document',
+      title: 'Policy',
+      profileId: 'p2',
+      folderIds: ['f-all'],
+    });
+    expect(appCategoryLabelForItem(spouseDoc, folders)).toBe('Insurance');
   });
 
   it('builds Library / profile / category / mode path', () => {

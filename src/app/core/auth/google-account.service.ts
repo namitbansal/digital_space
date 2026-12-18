@@ -110,19 +110,18 @@ export class GoogleAccountService {
   async ensureAccessToken(clientId?: string, options?: EnsureAccessTokenOptions): Promise<string> {
     const resolvedClientId = await this.resolveClientId(clientId);
     const expected = normalizeExpectedEmails(options?.expectedEmails);
-    const forcePicker = Boolean(options?.selectAccount) || expected.length > 0;
+    const forcePicker = Boolean(options?.selectAccount);
 
-    if (!forcePicker) {
-      const existing = this.getAccessToken();
-      if (existing) return existing;
-    } else if (expected.length > 0) {
-      const existing = this.getAccessToken();
-      if (existing && (await this.tokenMatchesExpectedEmails(existing, expected))) {
+    const existing = this.getAccessToken();
+    if (existing && !forcePicker) {
+      if (!expected.length || (await this.tokenMatchesExpectedEmails(existing, expected))) {
         return existing;
       }
     }
 
-    this.clearAuth();
+    if (forcePicker) {
+      this.clearAuth();
+    }
     await this.prepareSignIn(resolvedClientId);
     const prompt = forcePicker ? 'select_account' : '';
     const token = await this.requestAccessToken(resolvedClientId, prompt);

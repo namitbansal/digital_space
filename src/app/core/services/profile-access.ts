@@ -12,6 +12,12 @@ export function assertSameProfile(activeProfileId: string, resourceProfileId: st
   }
 }
 
+export function isSharedFolder(folder: { profileId?: string }): boolean {
+  return !String(folder.profileId || '').trim();
+}
+
 export function folderIdsForProfile(vault: VaultData, profileId: string): Set<string> {
-  return new Set(vault.folders.filter((f) => f.profileId === profileId).map((f) => f.id));
+  return new Set(
+    vault.folders.filter((f) => isSharedFolder(f) || f.profileId === profileId).map((f) => f.id),
+  );
 }

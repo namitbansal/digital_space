@@ -13,6 +13,7 @@ const PORT = Number(process.env.RECOVERY_API_PORT || 3333);
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_SECRET = process.env.OTP_SECRET || 'dev-change-me-in-production';
 const APP_NAME = process.env.APP_NAME || 'Digital Space';
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || (process.env.RECOVERY_DEV_MODE === 'false' ? '' : 'dev-admin');
 
 /** @type {Map<string, { hash: string; expires: number; attempts: number }>} */
 const pendingPins = new Map();
@@ -194,6 +195,62 @@ app.post('/api/recovery/verify-pin', (req, res) => {
   res.json({ verified: true, token, expiresInSeconds: 300 });
 });
 
+function requireAdmin(req, res, next) {
+  if (!ADMIN_TOKEN) {
+    return res.status(503).json({ error: 'ADMIN_NOT_CONFIGURED' });
+  }
+  const token = String(req.get('x-admin-token') || req.query.token || '').trim();
+  if (!token || token !== ADMIN_TOKEN) {
+    return res.status(401).json({ error: 'ADMIN_AUTH_FAILED' });
+  }
+  return next();
+}
+
+app.get('/api/users', requireAdmin, (_req, res) => {
+  const registry = loadRegistry();
+  const users = Object.values(registry.users).map((user) => publicProfile(user));
+  res.json({ count: users.length, users });
+});
+
+app.delete('/api/admin/users/:username', requireAdmin, (req, res) => {
+  const username = normalizeUsername(req.params.username);
+  if (!isValidUsername(username)) {
+    return res.status(400).json({ error: 'USERNAME_INVALID' });
+  }
+  const registry = loadRegistry();
+  if (!registry.users[username]) {
+    return res.status(404).json({ error: 'USER_NOT_FOUND' });
+  }
+  delete registry.users[username];
+  saveRegistry(registry);
+  console.log(`[recovery-api] admin deleted user: ${username}`);
+  res.json({ deleted: true, username });
+});
+
+app.patch('/api/admin/users/:username', requireAdmin, (req, res) => {
+  const username = normalizeUsername(req.params.username);
+  if (!isValidUsername(username)) {
+    return res.status(400).json({ error: 'USERNAME_INVALID' });
+  }
+  const registry = loadRegistry();
+  const user = registry.users[username];
+  if (!user) {
+    return res.status(404).json({ error: 'USER_NOT_FOUND' });
+  }
+  const body = req.body || {};
+  if (body.password) {
+    if (String(body.password).length < 8) {
+      return res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+    }
+    user.passwordHash = hashSecret(String(body.password));
+  }
+  if (body.recoveryEmail !== undefined) user.recoveryEmail = normalizeEmail(body.recoveryEmail);
+  if (body.displayName !== undefined) user.displayName = String(body.displayName || '').trim();
+  user.updatedAt = new Date().toISOString();
+  saveRegistry(registry);
+  res.json(publicProfile(user));
+});
+
 app.get('/api/users/:username/available', (req, res) => {
   const username = normalizeUsername(req.params.username);
   if (!isValidUsername(username)) {
@@ -330,5 +387,8 @@ app.listen(PORT, () => {
   console.log(`[recovery-api] listening on http://localhost:${PORT}`);
   if (!mailer) {
     console.log('[recovery-api] SMTP not configured — PINs logged to console (dev mode)');
+  }
+  if (ADMIN_TOKEN) {
+    console.log('[recovery-api] maintainer list: GET /api/users?token=***');
   }
 });

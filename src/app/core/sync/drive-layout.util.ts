@@ -56,7 +56,7 @@ export function appProfileLabelForItem(item: VaultItem, profiles: Profile[]): st
 export function appCategoryLabelForItem(item: VaultItem, folders: Folder[]): string {
   const folderIds = item.folderIds || [];
   if (folderIds.length > 0) {
-    const profileFolders = folders.filter((f) => f.profileId === item.profileId);
+    const profileFolders = folders.filter((f) => !f.profileId || f.profileId === item.profileId);
     const folder =
       profileFolders.find((f) => f.id === folderIds[0]) || folders.find((f) => f.id === folderIds[0]);
     if (folder?.name?.trim()) {

@@ -10,7 +10,7 @@ import { VaultStoreService } from '../storage/vault-store.service';
 import { DbService } from '../storage/db.service';
 import { createId, nowIso } from '../utils/id';
 import { appendAudit } from './audit.util';
-import { assertSameProfile, folderIdsForProfile, profileAccessError } from './profile-access';
+import { assertSameProfile, folderIdsForProfile, isSharedFolder, profileAccessError } from './profile-access';
 import { defaultProfilesAndFolders, ensureVaultShape } from './migrate';
 import { SessionService } from './session.service';
 import { SyncService } from '../sync/sync.service';
@@ -455,7 +455,6 @@ export class VaultService {
     layout: Awaited<ReturnType<DriveApiService['ensureDriveLayout']>>;
   }> {
     await this.google().ensureAccessToken(clientId, {
-      selectAccount: true,
       expectedEmails: this.expectedDriveEmails(profile),
     });
     const rootId = await this.drive().resolveVaultRootId(
@@ -614,10 +613,10 @@ export class VaultService {
     const vault = this.getVault();
     if (!vault) return [];
     const pid = vault.activeProfileId;
-    return vault.folders.filter((f) => f.profileId === pid);
+    return vault.folders.filter((f) => isSharedFolder(f) || f.profileId === pid);
   }
 
-  async upsertFolder(input: { id?: string; name: string }): Promise<Folder> {
+  async upsertFolder(input: { id?: string; name: string; shared?: boolean }): Promise<Folder> {
     const vault = this.getVault();
     if (!vault) throw new Error('LOCKED');
     const ts = nowIso();
@@ -625,14 +624,19 @@ export class VaultService {
     let folder = input.id ? vault.folders.find((f) => f.id === input.id) : undefined;
     const creating = !folder;
     if (folder) {
-      assertSameProfile(pid, folder.profileId);
+      if (!isSharedFolder(folder)) {
+        assertSameProfile(pid, folder.profileId);
+      }
       folder.name = input.name.trim();
       folder.updatedAt = ts;
+      if (input.shared !== undefined) {
+        folder.profileId = input.shared ? '' : pid;
+      }
     } else {
       folder = {
         id: input.id || createId('folder'),
         name: input.name.trim() || 'Folder',
-        profileId: pid,
+        profileId: input.shared ? '' : pid,
         createdAt: ts,
       };
       vault.folders.push(folder);
@@ -651,11 +655,13 @@ export class VaultService {
     if (!vault) throw new Error('LOCKED');
     const folder = vault.folders.find((f) => f.id === folderId);
     if (!folder) throw new Error('UNKNOWN_FOLDER');
-    assertSameProfile(vault.activeProfileId, folder.profileId);
+    if (!isSharedFolder(folder)) {
+      assertSameProfile(vault.activeProfileId, folder.profileId);
+    }
     const name = folder.name;
     vault.folders = vault.folders.filter((f) => f.id !== folderId);
     for (const item of vault.items) {
-      if (item.profileId !== folder.profileId) continue;
+      if (!isSharedFolder(folder) && item.profileId !== folder.profileId) continue;
       item.folderIds = (item.folderIds || []).filter((fid) => fid !== folderId);
     }
     appendAudit(vault, {

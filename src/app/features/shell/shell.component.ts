@@ -102,6 +102,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   profileError = '';
   profileEditingId: string | null = null;
   categoryName = '';
+  categoryShared = false;
   categoryError = '';
   draftEncryptOnDrive = true;
   hiddenFields = new Set<string>();
@@ -303,7 +304,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   }
 
   private isUncategorizedItem(item: VaultItem, folders: Folder[]): boolean {
-    const profileFolders = folders.filter((f) => f.profileId === item.profileId);
+    const profileFolders = folders.filter((f) => !f.profileId || f.profileId === item.profileId);
     const folderIds = item.folderIds || [];
     const hasValidFolder = folderIds.some((id) => profileFolders.some((f) => f.id === id));
     if (hasValidFolder) return false;
@@ -895,6 +896,7 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   openAddCategoryModal(): void {
     this.categoryName = '';
+    this.categoryShared = false;
     this.categoryError = '';
     this.showCategoryModal = true;
   }
@@ -911,7 +913,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       return;
     }
     try {
-      const folder = await this.vault.upsertFolder({ name });
+      const folder = await this.vault.upsertFolder({ name, shared: this.categoryShared });
       this.closeCategoryModal();
       if (this.showEditor) {
         this.draftFolderId = folder.id;

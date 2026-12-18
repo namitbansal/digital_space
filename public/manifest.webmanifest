@@ -3,19 +3,19 @@
   "short_name": "Vault",
   "icons": [
     {
-      "src": "favicon.png",
+      "src": "favicon.png?v=5",
       "sizes": "64x64",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "icons/icon.svg",
+      "src": "icons/icon.svg?v=5",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
     }
   ],
-  "theme_color": "#2563eb",
-  "background_color": "#0b1220",
+  "theme_color": "#0b4f93",
+  "background_color": "#d4dbe1",
   "display": "standalone"
 }

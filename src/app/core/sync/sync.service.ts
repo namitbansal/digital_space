@@ -82,7 +82,8 @@ export class SyncService {
   shouldSync(sync?: VaultSyncAccount | null): boolean {
     const s = sync ?? this.session.vault?.sync;
     if (!s) return false;
-    return s.storageMode === 'hybrid' || s.storageMode === 'drive';
+    if (s.storageMode === 'hybrid' || s.storageMode === 'drive') return true;
+    return Boolean(s.googleAccountEmail?.trim() && s.googleClientId?.trim());
   }
 
   private driveScope(): string | undefined {
@@ -247,9 +248,12 @@ export class SyncService {
 
       if (
         remoteEnvelope &&
-        !autoMerge &&
         remoteVaultIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision)
       ) {
+        if (autoMerge) {
+          await this.mergeOnLogin();
+          return { ok: true };
+        }
         AppLogger.warn('SyncService.pushSync: conflict — remote is newer');
         await this.drive.backupEnvelope(clientId, layout.backupsId, envelope, `local-${Date.now()}`);
         this.setState({
