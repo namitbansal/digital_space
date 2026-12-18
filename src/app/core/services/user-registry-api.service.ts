@@ -128,6 +128,34 @@ export class UserRegistryApiService {
     }
   }
 
+  /**
+   * Remove a username from the recovery registry.
+   * 404 counts as already removed.
+   */
+  async deleteUser(username: string, password: string): Promise<{ deleted: boolean }> {
+    const u = normalizeUsername(username);
+    const url = await this.apiUrl(`/users/${encodeURIComponent(u)}`);
+    if (!url) {
+      const err = new Error('REGISTRY_OFFLINE') as Error & { code?: string };
+      err.code = 'REGISTRY_OFFLINE';
+      throw err;
+    }
+    try {
+      return await firstValueFrom(
+        this.http.delete<{ deleted: boolean }>(url, { body: { password } }),
+      );
+    } catch (e) {
+      const status = e instanceof HttpErrorResponse ? e.status : 0;
+      if (status === 404) return { deleted: true };
+      if (status === 401 || status === 400) {
+        const err = new Error('AUTH_FAILED') as Error & { code?: string };
+        err.code = 'AUTH_FAILED';
+        throw err;
+      }
+      throw e;
+    }
+  }
+
   async updateUser(username: string, patch: UpdateUserRegistryInput): Promise<UserRegistryRecord> {
     const u = normalizeUsername(username);
     const url = await this.apiUrl(`/users/${encodeURIComponent(u)}`);

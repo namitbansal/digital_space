@@ -1,11 +1,22 @@
 <section class="welcome-screen">
+  <picture class="welcome-art">
+    <source media="(min-width: 700px)" srcset="images/welcome-desktop.jpg?v=4" />
+    <img
+      src="images/welcome-mobile.png?v=4"
+      [attr.alt]="appName + ' — Save it, Forget it.'"
+      decoding="async"
+      (error)="artMissing = true"
+    />
+  </picture>
   <div class="welcome-shell">
     <div class="welcome-guidance">
       <app-guidance-panel guidanceId="welcome" />
     </div>
     <div class="welcome-stage">
-      <div class="welcome-hero" role="img" [attr.aria-label]="appName + ' — Save it, Forget it.'">
-        <img class="welcome-hero__mark" src="icons/icon.svg" alt="" width="128" height="128" decoding="async" />
+      <div class="welcome-hero">
+        @if (artMissing) {
+          <img class="welcome-hero__mark" src="icons/icon.svg" alt="" width="128" height="128" decoding="async" />
+        }
         <p class="welcome-hero__title">{{ appName }}</p>
         <p class="welcome-hero__tagline">Save it, Forget it.</p>
       </div>

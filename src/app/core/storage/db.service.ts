@@ -37,6 +37,33 @@ export class DbService {
     return this.ephemeralMode;
   }
 
+  /** Permanently remove this username's IndexedDB (`vault-{username}`). */
+  async deleteUserDatabase(username: string): Promise<void> {
+    const normalized = normalizeUsername(username);
+    if (this.scopeUsername === normalized) {
+      if (this.dbPromise) {
+        try {
+          const db = await this.dbPromise;
+          db.close();
+        } catch {
+          /* connection may already be closed */
+        }
+      }
+      this.dbPromise = null;
+      this.scopeUsername = null;
+      this.ephemeralMode = false;
+      this.clearEphemeralData();
+    }
+
+    const name = `vault-${normalized}`;
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error || new Error('Could not delete local vault database'));
+      req.onblocked = () => reject(new Error('LOCAL_DB_BLOCKED'));
+    });
+  }
+
   private clearEphemeralData(): void {
     this.memoryKv.clear();
     this.memoryAttachments.clear();

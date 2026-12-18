@@ -8,7 +8,8 @@ export type VaultLoginErrorCode =
   | 'NO_REMOTE_VAULT'
   | 'NO_CLIENT_ID'
   | 'OFFLINE_NO_LOCAL_VAULT'
-  | 'OFFLINE_DRIVE_REQUIRED';
+  | 'OFFLINE_DRIVE_REQUIRED'
+  | 'GOOGLE_ACCOUNT_MISMATCH';
 
 export type VaultLoginError = Error & {
   code: VaultLoginErrorCode;
@@ -42,6 +43,8 @@ export function unlockErrorMessage(code: string | undefined, appName: string): s
       return `You're offline and this device has no saved vault for this account. Connect to the internet to load from Google Drive, or unlock on a device where your vault is already saved locally.`;
     case 'OFFLINE_DRIVE_REQUIRED':
       return `You're offline. Google Drive sign-in needs internet. Unlock with an account that already has a vault saved on this device.`;
+    case 'GOOGLE_ACCOUNT_MISMATCH':
+      return `That Google account is not linked to this vault. Choose the account where you see "Personal Vault" in Google Drive.`;
     default:
       return `We couldn't unlock ${appName}. Check your username and master password.`;
   }

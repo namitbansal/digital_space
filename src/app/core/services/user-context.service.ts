@@ -86,10 +86,27 @@ export class UserContextService {
     this.writeIndex(index);
   }
 
+  /** Drop this username from the on-device account list. */
+  forgetUsername(username: string): void {
+    const normalized = normalizeUsername(username);
+    const index = this.readIndex();
+    index.knownUsernames = index.knownUsernames.filter((name) => name !== normalized);
+    if (index.activeUsername === normalized) {
+      index.activeUsername = index.knownUsernames[0] ?? null;
+    }
+    if (index.localVaultByUser && normalized in index.localVaultByUser) {
+      delete index.localVaultByUser[normalized];
+    }
+    if (this.activeUsername === normalized) {
+      this.activeUsername = index.activeUsername;
+    }
+    this.writeIndex(index);
+  }
+
   clearLocalVaultPreference(username: string): void {
     const normalized = normalizeUsername(username);
     const index = this.readIndex();
-    if (!index.localVaultByUser?.[normalized]) return;
+    if (!index.localVaultByUser || !(normalized in index.localVaultByUser)) return;
     delete index.localVaultByUser[normalized];
     this.writeIndex(index);
   }

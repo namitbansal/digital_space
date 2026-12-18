@@ -43,6 +43,7 @@ export class AccountSettingsComponent implements OnChanges {
   @Input() focusSection: 'password' | null = null;
   @Output() closed = new EventEmitter<void>();
   @Output() updated = new EventEmitter<void>();
+  @Output() accountRemoved = new EventEmitter<void>();
 
   ownerName = '';
   ownerError = '';
@@ -80,6 +81,17 @@ export class AccountSettingsComponent implements OnChanges {
   googleConfirmMessage = '';
   guidanceResetSuccess = '';
   resolvedGoogleClientId = '';
+
+  deleteLocal = false;
+  deleteDrive = false;
+  deletePassword = '';
+  deleteBusy = false;
+  deleteError = '';
+  deleteSuccess = '';
+  deleteNeedsLock = false;
+  showDeleteConfirm = false;
+  deleteConfirmStep = 1;
+  deleteConfirmMessage = '';
   private googleConfirmAction: (() => void | Promise<void>) | null = null;
 
   ngOnChanges(): void {
@@ -101,6 +113,14 @@ export class AccountSettingsComponent implements OnChanges {
     this.googleError = '';
     this.googleSuccess = '';
     this.guidanceResetSuccess = '';
+    this.deleteError = '';
+    this.deleteSuccess = '';
+    this.deleteNeedsLock = false;
+    this.showDeleteConfirm = false;
+    this.deleteConfirmStep = 1;
+    this.deletePassword = '';
+    this.deleteLocal = false;
+    this.deleteDrive = false;
     this.currentPassword = '';
     this.newPassword = '';
     this.confirmPassword = '';
@@ -382,6 +402,108 @@ export class AccountSettingsComponent implements OnChanges {
         this.updated.emit();
       },
     );
+  }
+
+  requestDeleteAccount(): void {
+    this.deleteError = '';
+    this.deleteSuccess = '';
+    if (!this.deleteLocal && !this.deleteDrive) {
+      this.deleteError = 'Select local storage, Google Drive, or both.';
+      return;
+    }
+    if (!this.deletePassword.trim()) {
+      this.deleteError = 'Enter your master password to confirm.';
+      return;
+    }
+
+    this.deleteConfirmStep = 1;
+    this.deleteConfirmMessage = this.deleteStepMessage(1);
+    this.showDeleteConfirm = true;
+  }
+
+  closeDeleteConfirm(): void {
+    if (this.deleteBusy) return;
+    this.showDeleteConfirm = false;
+    this.deleteConfirmStep = 1;
+  }
+
+  confirmDeleteStep(): void {
+    if (this.deleteConfirmStep === 1) {
+      this.deleteConfirmStep = 2;
+      this.deleteConfirmMessage = this.deleteStepMessage(2);
+      return;
+    }
+    this.showDeleteConfirm = false;
+    this.deleteConfirmStep = 1;
+    void this.runDeleteAccount();
+  }
+
+  /** True when this delete would erase the last copy, so the username must go too. */
+  willRemoveUsername(): boolean {
+    const { hasLocal, hasDrive } = this.vault.accountDataLocations();
+    const localRemains = hasLocal && !this.deleteLocal;
+    const driveRemains = hasDrive && !this.deleteDrive;
+    return (this.deleteLocal || this.deleteDrive) && !localRemains && !driveRemains;
+  }
+
+  private deleteStepMessage(step: 1 | 2): string {
+    const { hasLocal, hasDrive } = this.vault.accountDataLocations();
+    const targets: string[] = [];
+    if (this.deleteLocal) targets.push('all data on this device');
+    if (this.deleteDrive) {
+      targets.push(`the Google Drive folder ${this.driveFolderPath} and everything inside it`);
+    }
+    const where = !hasLocal && hasDrive ? 'Google Drive only' : hasLocal && !hasDrive ? 'this device only' : 'this device and Google Drive';
+    const usernameLine = this.willRemoveUsername()
+      ? ' This is the last copy, so the username will also be removed from the registry.'
+      : ' A copy will remain, so the username stays registered.';
+    if (step === 1) {
+      return `This account is stored as ${where}. Step 1 of 2: delete ${targets.join(' and ')}?${usernameLine}`;
+    }
+    return `Step 2 of 2: wipe this data now? ${targets.join(' and ')} will be permanently deleted.${usernameLine} This cannot be undone.`;
+  }
+
+  finishDeleteLock(): void {
+    this.accountRemoved.emit();
+  }
+
+  private async runDeleteAccount(): Promise<void> {
+    this.deleteBusy = true;
+    this.deleteError = '';
+    this.deleteSuccess = '';
+    const deleteLocal = this.deleteLocal;
+    try {
+      const result = await this.vault.deleteAccountData({
+        username: this.vaultUsername,
+        password: this.deletePassword,
+        deleteLocal,
+        deleteDrive: this.deleteDrive,
+      });
+      this.deletePassword = '';
+      this.deleteSuccess = result.message;
+      this.deleteNeedsLock = result.localDeleted || result.usernameRemoved;
+      if (!this.deleteNeedsLock) {
+        this.updated.emit();
+        this.load();
+        this.deleteSuccess = result.message;
+      }
+    } catch (e) {
+      const code = (e as Error & { code?: string }).code;
+      if (code === 'WRONG_PASSWORD') {
+        this.deleteError = 'Master password is incorrect. Nothing was deleted.';
+      } else if (code === 'OFFLINE') {
+        this.deleteError = 'You are offline. Reconnect to delete Google Drive data.';
+      } else if (code === 'LOCAL_DB_BLOCKED') {
+        this.deleteError = 'Close other tabs of this app, then try again.';
+      } else if (code === 'GOOGLE_ACCOUNT_MISMATCH') {
+        this.deleteError = 'That Google account does not match this vault. Pick the account that contains Personal Vault.';
+      } else {
+        this.deleteError = googleErrorMessage(e, 'Could not delete the selected data.');
+      }
+      this.log.error('AccountSettingsComponent.deleteAccountData failed', e);
+    } finally {
+      this.deleteBusy = false;
+    }
   }
 
   private openGoogleConfirm(title: string, message: string, action: () => void | Promise<void>): void {

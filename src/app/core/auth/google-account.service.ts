@@ -44,6 +44,13 @@ declare global {
 const GIS_SCRIPT = 'https://accounts.google.com/gsi/client';
 const DRIVE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file';
 
+export type EnsureAccessTokenOptions = {
+  /** Show Google account picker (recommended for unlock / Drive bootstrap). */
+  selectAccount?: boolean;
+  /** When set, the signed-in Google email must be one of these (case-insensitive). */
+  expectedEmails?: string[];
+};
+
 @Injectable({ providedIn: 'root' })
 export class GoogleAccountService {
   private readonly injector = inject(Injector);
@@ -100,12 +107,35 @@ export class GoogleAccountService {
     await this.loadScript();
   }
 
-  async ensureAccessToken(clientId?: string): Promise<string> {
-    const existing = this.getAccessToken();
-    if (existing) return existing;
+  async ensureAccessToken(clientId?: string, options?: EnsureAccessTokenOptions): Promise<string> {
     const resolvedClientId = await this.resolveClientId(clientId);
+    const expected = normalizeExpectedEmails(options?.expectedEmails);
+    const forcePicker = Boolean(options?.selectAccount) || expected.length > 0;
+
+    if (!forcePicker) {
+      const existing = this.getAccessToken();
+      if (existing) return existing;
+    } else if (expected.length > 0) {
+      const existing = this.getAccessToken();
+      if (existing && (await this.tokenMatchesExpectedEmails(existing, expected))) {
+        return existing;
+      }
+    }
+
+    this.clearAuth();
     await this.prepareSignIn(resolvedClientId);
-    return this.requestAccessToken(resolvedClientId, '');
+    const prompt = forcePicker ? 'select_account' : '';
+    const token = await this.requestAccessToken(resolvedClientId, prompt);
+    await this.assertTokenMatchesExpectedEmails(token, expected);
+    return token;
+  }
+
+  /** Email for the current in-memory Google access token (after sign-in). */
+  async getAuthenticatedEmail(): Promise<string> {
+    const token = this.getAccessToken();
+    if (!token) return '';
+    const profile = await this.fetchUserInfo(token);
+    return profile.email.trim();
   }
 
   async disconnect(): Promise<void> {
@@ -275,6 +305,38 @@ export class GoogleAccountService {
     }
     return (await res.json()) as GoogleUserInfo;
   }
+
+  private async tokenMatchesExpectedEmails(token: string, expected: string[]): Promise<boolean> {
+    if (!expected.length) return true;
+    try {
+      const profile = await this.fetchUserInfo(token);
+      return expected.includes(profile.email.trim().toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  private async assertTokenMatchesExpectedEmails(token: string, expected: string[]): Promise<void> {
+    if (!expected.length) return;
+    const profile = await this.fetchUserInfo(token);
+    const email = profile.email.trim().toLowerCase();
+    if (expected.includes(email)) return;
+    this.clearAuth();
+    AppLogger.warn('Google account mismatch for vault unlock', { email, expected });
+    const err = new Error('GOOGLE_ACCOUNT_MISMATCH') as Error & { code?: string };
+    err.code = 'GOOGLE_ACCOUNT_MISMATCH';
+    throw err;
+  }
+}
+
+function normalizeExpectedEmails(emails?: string[]): string[] {
+  if (!emails?.length) return [];
+  const out = new Set<string>();
+  for (const raw of emails) {
+    const email = String(raw || '').trim().toLowerCase();
+    if (email.includes('@')) out.add(email);
+  }
+  return [...out];
 }
 
 function mapGoogleAuthError(type?: string, message?: string): string {

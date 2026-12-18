@@ -269,6 +269,26 @@ app.post('/api/users/verify-login', (req, res) => {
   res.json({ ok: true, profile: publicProfile(user) });
 });
 
+app.delete('/api/users/:username', (req, res) => {
+  const username = normalizeUsername(req.params.username);
+  const password = String(req.body?.password || '');
+  if (!isValidUsername(username) || !password) {
+    return res.status(400).json({ error: 'LOGIN_INVALID' });
+  }
+  const registry = loadRegistry();
+  const user = registry.users[username];
+  if (!user) {
+    return res.status(404).json({ error: 'USER_NOT_FOUND' });
+  }
+  if (!verifySecret(password, user.passwordHash)) {
+    return res.status(401).json({ error: 'LOGIN_FAILED' });
+  }
+  delete registry.users[username];
+  saveRegistry(registry);
+  console.log(`[recovery-api] deleted user: ${username}`);
+  res.json({ deleted: true });
+});
+
 app.patch('/api/users/:username', (req, res) => {
   const username = normalizeUsername(req.params.username);
   if (!isValidUsername(username)) {

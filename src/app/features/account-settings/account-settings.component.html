@@ -275,6 +275,53 @@
         </div>
       </div>
 
+      <div class="settings-section settings-section--danger">
+        <h3>Delete account data</h3>
+        <p class="editor-hint">
+          Remove this username's data from this device, from Google Drive, or from both.
+          Drive delete removes the full folder
+          <strong>{{ driveFolderPath }}</strong>.
+          The username is removed when the delete wipes the last copy: Google Drive only, this device only, or both copies together.
+          You will be asked twice before anything is wiped.
+        </p>
+        <label class="secret-pill" [class.is-on]="deleteLocal">
+          <input type="checkbox" [(ngModel)]="deleteLocal" name="deleteLocal" [disabled]="deleteBusy || deleteNeedsLock" />
+          <span>Delete local storage</span>
+        </label>
+        <label class="secret-pill" [class.is-on]="deleteDrive">
+          <input type="checkbox" [(ngModel)]="deleteDrive" name="deleteDrive" [disabled]="deleteBusy || deleteNeedsLock" />
+          <span>Delete Google Drive (Gmail) data</span>
+        </label>
+        <div class="field">
+          <label for="delete-master-password">Master password</label>
+          <input
+            id="delete-master-password"
+            type="password"
+            [(ngModel)]="deletePassword"
+            name="deletePassword"
+            autocomplete="current-password"
+            [disabled]="deleteBusy || deleteNeedsLock"
+          />
+        </div>
+        @if (deleteError) {
+          <p class="auth-error">{{ deleteError }}</p>
+        }
+        @if (deleteSuccess) {
+          <p class="settings-success">{{ deleteSuccess }}</p>
+        }
+        <div class="modal__actions modal__actions--inline">
+          @if (deleteNeedsLock) {
+            <button type="button" class="btn btn--danger" (click)="finishDeleteLock()">
+              <span>Lock vault</span>
+            </button>
+          } @else {
+            <button type="button" class="btn btn--danger" [disabled]="deleteBusy" (click)="requestDeleteAccount()">
+              <span>{{ deleteBusy ? 'Deleting…' : 'Delete selected data' }}</span>
+            </button>
+          }
+        </div>
+      </div>
+
       <footer class="settings-about">
         <p class="settings-about__name">{{ appName }}</p>
         <p class="settings-about__version">{{ appVersionLabel }}</p>
@@ -285,6 +332,31 @@
           <p class="settings-success">{{ guidanceResetSuccess }}</p>
         }
       </footer>
+    </div>
+  </div>
+}
+
+@if (showDeleteConfirm) {
+  <div class="modal-backdrop modal-backdrop--stack" (click)="closeDeleteConfirm()">
+    <div class="modal modal--confirm" (click)="$event.stopPropagation()" role="alertdialog" aria-modal="true">
+      <header class="modal__head">
+        <h2>Delete account data?</h2>
+        <span class="confirm-step">Step {{ deleteConfirmStep }} of 2</span>
+      </header>
+      <p class="confirm-message">{{ deleteConfirmMessage }}</p>
+      <div class="modal__actions modal__actions--inline">
+        <button type="button" class="btn btn--ghost" [disabled]="deleteBusy" (click)="closeDeleteConfirm()">Cancel</button>
+        <button
+          type="button"
+          class="btn"
+          [class.btn--primary]="deleteConfirmStep === 1"
+          [class.btn--danger]="deleteConfirmStep === 2"
+          [disabled]="deleteBusy"
+          (click)="confirmDeleteStep()"
+        >
+          {{ deleteConfirmStep === 1 ? 'Continue' : 'Wipe data' }}
+        </button>
+      </div>
     </div>
   </div>
 }

@@ -944,6 +944,11 @@ export class ShellComponent implements OnInit, OnDestroy {
     });
   }
 
+  async onAccountRemoved(): Promise<void> {
+    this.showSettingsModal = false;
+    await this.lock();
+  }
+
   async lock(): Promise<void> {
     await this.vault.lockVault('manual');
     this.log.info('User locked vault from shell');

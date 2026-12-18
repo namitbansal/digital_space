@@ -17,7 +17,9 @@ import { SyncService } from '../sync/sync.service';
 import { RecoveryService } from './recovery.service';
 import { DriveApiService } from '../sync/drive-api.service';
 import { GoogleAccountService } from '../auth/google-account.service';
+import { unlockFailureCode } from '../auth/unlock-route.util';
 import { vaultLoginError } from '../auth/vault-login.util';
+import { wipedLastAccountCopy } from './delete-account.policy';
 import { UserContextService } from './user-context.service';
 import { UserRegistryApiService } from './user-registry-api.service';
 import { UserRegistryRecord } from '../models/user-registry.models';
@@ -271,31 +273,24 @@ export class VaultService {
       try {
         return await this.finishUnlockLocal(normalized, password, envelope);
       } catch (e) {
-        if ((e as Error & { code?: string }).code !== 'WRONG_PASSWORD') {
+        const code = (e as Error & { code?: string }).code;
+        if (code !== 'WRONG_PASSWORD') {
           throw e;
         }
-        AppLogger.warn('VaultService.unlockVault: local vault mismatch — trying Drive', {
-          username: normalized,
-        });
-        await this.store.clearScopedVault();
-        envelope = undefined;
       }
     }
 
-    if (offline) {
-      throw vaultLoginError('OFFLINE_NO_LOCAL_VAULT');
+    const failure = unlockFailureCode({
+      hasLocalEnvelope: Boolean(envelope),
+      localPasswordMatches: false,
+      offline,
+    });
+    if (failure === 'WRONG_PASSWORD' || failure === 'OFFLINE_NO_LOCAL_VAULT') {
+      throw vaultLoginError(failure);
     }
 
     const profile = await this.resolveRemoteProfile(normalized, password);
-    const pref = this.users.getLocalVaultPreference(normalized);
-    if (pref === false) {
-      return this.importFromDrive(normalized, password, profile, 'drive');
-    }
-    if (pref === true) {
-      return this.importFromDrive(normalized, password, profile, 'hybrid');
-    }
-
-    throw vaultLoginError('NO_LOCAL_VAULT', undefined, { profile });
+    throw vaultLoginError(failure || 'NO_LOCAL_VAULT', undefined, { profile });
   }
 
   /** Option A — save vault on this device and sync with Google Drive. */
@@ -399,13 +394,17 @@ export class VaultService {
       remote.vault.meta.username = normalized;
     }
 
+    const signedInEmail = (await this.google().getAuthenticatedEmail()) || '';
     remote.vault.sync = {
       ...remote.vault.sync,
       storageMode,
       googleClientId: clientId,
-      googleIdentityEmail: profile?.googleIdentityEmail || remote.vault.sync?.googleIdentityEmail,
-      googleAccountEmail: profile?.driveAccountEmail || remote.vault.sync?.googleAccountEmail,
+      googleIdentityEmail:
+        profile?.googleIdentityEmail || remote.vault.sync?.googleIdentityEmail || signedInEmail,
+      googleAccountEmail:
+        profile?.driveAccountEmail || remote.vault.sync?.googleAccountEmail || signedInEmail,
       driveFolderId: profile?.driveFolderId || remote.vault.sync?.driveFolderId || remote.layout.rootId,
+      driveUsesSameGoogleAccount: remote.vault.sync?.driveUsesSameGoogleAccount ?? true,
       googleOnboardingComplete: true,
       lastSyncedAt: nowIso(),
     };
@@ -455,7 +454,10 @@ export class VaultService {
     envelope: VaultEnvelope;
     layout: Awaited<ReturnType<DriveApiService['ensureDriveLayout']>>;
   }> {
-    await this.google().ensureAccessToken(clientId);
+    await this.google().ensureAccessToken(clientId, {
+      selectAccount: true,
+      expectedEmails: this.expectedDriveEmails(profile),
+    });
     const rootId = await this.drive().resolveVaultRootId(
       clientId,
       username,
@@ -477,6 +479,11 @@ export class VaultService {
     }
 
     return { vault, key, envelope, layout };
+  }
+
+  private expectedDriveEmails(profile?: UserRegistryRecord): string[] {
+    const emails = [profile?.driveAccountEmail, profile?.googleIdentityEmail].filter(Boolean) as string[];
+    return [...new Set(emails.map((e) => e.trim().toLowerCase()).filter((e) => e.includes('@')))];
   }
 
   private async completeUnlock(
@@ -854,6 +861,125 @@ export class VaultService {
   recoveryGoogleId(sync?: VaultSyncAccount | null): string {
     const s = sync ?? this.getSyncAccount();
     return (s.googleIdentityId || s.googleAccountId || '').trim();
+  }
+
+  /** Where this account's data currently lives. */
+  accountDataLocations(): { hasLocal: boolean; hasDrive: boolean } {
+    const sync = this.getSyncAccount();
+    const mode = sync.storageMode || 'device';
+    const hasDrive =
+      mode === 'drive' ||
+      mode === 'hybrid' ||
+      Boolean(sync.driveFolderId?.trim() || sync.googleAccountEmail?.trim());
+    const hasLocal = mode !== 'drive' && this.session.localPersistence;
+    return { hasLocal, hasDrive };
+  }
+
+  /**
+   * Delete this account's local vault, Google Drive tree, or both.
+   * The registry username is removed when the delete wipes the last remaining copy
+   * (Drive-only, local-only, or both copies of a hybrid account).
+   */
+  async deleteAccountData(input: {
+    username: string;
+    password: string;
+    deleteLocal: boolean;
+    deleteDrive: boolean;
+  }): Promise<{
+    localDeleted: boolean;
+    driveDeleted: boolean;
+    usernameRemoved: boolean;
+    message: string;
+  }> {
+    if (!input.deleteLocal && !input.deleteDrive) {
+      throw Object.assign(new Error('Choose local storage, Google Drive, or both.'), { code: 'NOTHING_SELECTED' });
+    }
+
+    await this.verifyMasterPassword(input.password);
+    const username = normalizeUsername(input.username || this.getVault()?.meta.username || '');
+    if (!username) throw Object.assign(new Error('LOCKED'), { code: 'LOCKED' });
+    const locations = this.accountDataLocations();
+
+    let driveDeleted = false;
+    if (input.deleteDrive) {
+      if (!this.syncService().isOnline()) {
+        throw Object.assign(new Error('OFFLINE'), { code: 'OFFLINE' });
+      }
+      const sync = this.getSyncAccount();
+      const clientId = resolveGoogleClientId(sync.googleClientId);
+      if (!clientId) throw vaultLoginError('NO_CLIENT_ID');
+      const expected = [sync.googleAccountEmail, sync.googleIdentityEmail].filter(Boolean) as string[];
+      await this.google().ensureAccessToken(clientId, {
+        selectAccount: true,
+        expectedEmails: expected,
+      });
+      await this.drive().deleteUserDriveData(clientId, username, sync.driveFolderId);
+      driveDeleted = true;
+      if (!input.deleteLocal && this.session.vault) {
+        await this.updateSyncAccount(
+          { driveFolderId: '', driveVerifiedAt: null, lastSyncedAt: null },
+          { skipAudit: true },
+        );
+      }
+    }
+
+    let localDeleted = false;
+    if (input.deleteLocal) {
+      try {
+        await this.db.deleteUserDatabase(username);
+        this.session.clear();
+        this.google().clearAuth();
+        this.db.setEphemeralMode(false);
+        localDeleted = true;
+      } catch (e) {
+        if (!driveDeleted) throw e;
+        AppLogger.error('VaultService.deleteAccountData: local delete failed after Drive delete', e);
+        return {
+          localDeleted: false,
+          driveDeleted: true,
+          usernameRemoved: false,
+          message:
+            'Google Drive data was deleted, but data on this device could not be removed. Close other tabs of this app and try local delete again. The username was kept.',
+        };
+      }
+    }
+
+    const wipedLastCopy = wipedLastAccountCopy({
+      hasLocal: locations.hasLocal,
+      hasDrive: locations.hasDrive,
+      localDeleted,
+      driveDeleted,
+    });
+
+    let usernameRemoved = false;
+    let registryNote = '';
+    if (wipedLastCopy) {
+      try {
+        await this.registry.deleteUser(username, input.password);
+        this.users.forgetUsername(username);
+        if (this.session.isUnlocked()) {
+          this.session.clear();
+          this.google().clearAuth();
+        }
+        usernameRemoved = true;
+      } catch (e) {
+        const code = (e as Error & { code?: string }).code;
+        AppLogger.warn('VaultService.deleteAccountData: registry username not removed', e);
+        registryNote =
+          code === 'AUTH_FAILED'
+            ? ' Data was deleted, but the registry password did not match, so the username is still registered.'
+            : ' Data was deleted, but the username is still in the registry because the recovery API was unavailable.';
+      }
+    }
+
+    const parts: string[] = [];
+    if (localDeleted) parts.push('local vault');
+    if (driveDeleted) parts.push('Google Drive folder');
+    let message = parts.length ? `Deleted ${parts.join(' and ')}.` : 'Nothing was deleted.';
+    if (usernameRemoved) message += ' Username removed from the registry.';
+    else message += registryNote;
+
+    return { localDeleted, driveDeleted, usernameRemoved, message };
   }
 
   async verifyMasterPassword(password: string): Promise<void> {

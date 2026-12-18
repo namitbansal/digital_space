@@ -66,7 +66,24 @@ export class DriveApiService {
     return { rootId, attachmentsId, backupsId, appRootId };
   }
 
-  /** Category folder with Encrypted or Plain subfolder — mirrors app categories on Drive. */
+  /**
+   * App-aligned path: Library / {profile} / {category} / {Encrypted|Plain}.
+   * vault.enc and attachments/ stay at vault root (same as local IndexedDB scope).
+   */
+  async ensureAppItemPath(
+    clientId: string,
+    vaultRootId: string,
+    profileName: string,
+    categoryName: string,
+    mode: 'Encrypted' | 'Plain',
+  ): Promise<string> {
+    const libraryId = await this.ensureChildFolder(clientId, vaultRootId, 'Library');
+    const profileId = await this.ensureChildFolder(clientId, libraryId, profileName);
+    const categoryId = await this.ensureChildFolder(clientId, profileId, categoryName);
+    return this.ensureChildFolder(clientId, categoryId, mode);
+  }
+
+  /** @deprecated Use {@link ensureAppItemPath} for item exports. */
   async ensureCategoryPath(
     clientId: string,
     rootId: string,
@@ -353,6 +370,93 @@ export class DriveApiService {
       body: payload,
     });
     if (!res.ok) throw new Error(`Upload failed ${res.status}`);
+  }
+
+  /**
+   * Delete every Drive copy of this username under Personal Vault
+   * (vault.enc, attachments, backups, Library, and duplicate username folders).
+   * Does not delete the parent Personal Vault folder.
+   */
+  async deleteUserDriveData(clientId: string, vaultScope: string, knownRootId?: string): Promise<void> {
+    const scope = vaultScope.trim().toLowerCase();
+    const appFolderIds = await this.findAppFolderIds(clientId);
+    const targets = new Set<string>();
+
+    for (const appRootId of appFolderIds) {
+      const named = await this.listChildFolders(clientId, appRootId, scope);
+      for (const folder of named) targets.add(folder.id);
+    }
+
+    const preferred = knownRootId?.trim();
+    if (preferred && !appFolderIds.includes(preferred)) {
+      targets.add(preferred);
+    }
+
+    for (const folderId of targets) {
+      await this.deleteFolderTree(clientId, folderId);
+    }
+  }
+
+  private async findAppFolderIds(clientId: string): Promise<string[]> {
+    const headers = await this.authHeaders(clientId);
+    const q = encodeURIComponent(
+      `name='${escapeDriveQueryValue(APP_FOLDER)}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    );
+    const found = await this.driveFetch<{ files?: { id: string }[] }>(
+      `${DRIVE}/files?q=${q}&spaces=drive&fields=files(id)&pageSize=100`,
+      { headers },
+    );
+    return (found.files || []).map((file) => file.id);
+  }
+
+  private async listChildFolders(
+    clientId: string,
+    parentId: string,
+    name: string,
+  ): Promise<{ id: string }[]> {
+    const headers = await this.authHeaders(clientId);
+    const q = encodeURIComponent(
+      `name='${escapeDriveQueryValue(name)}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    );
+    const found = await this.driveFetch<{ files?: { id: string }[] }>(
+      `${DRIVE}/files?q=${q}&fields=files(id)&pageSize=100`,
+      { headers },
+    );
+    return found.files || [];
+  }
+
+  private async deleteFolderTree(clientId: string, folderId: string): Promise<void> {
+    let pageToken = '';
+    do {
+      const headers = await this.authHeaders(clientId);
+      const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+      const page = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const found = await this.driveFetch<{
+        files?: { id: string; mimeType?: string }[];
+        nextPageToken?: string;
+      }>(`${DRIVE}/files?q=${q}&fields=files(id,mimeType),nextPageToken&pageSize=100${page}`, { headers });
+      for (const file of found.files || []) {
+        if (file.mimeType === 'application/vnd.google-apps.folder') {
+          await this.deleteFolderTree(clientId, file.id);
+        } else {
+          await this.deleteDriveFile(clientId, file.id);
+        }
+      }
+      pageToken = found.nextPageToken || '';
+    } while (pageToken);
+
+    await this.deleteDriveFile(clientId, folderId);
+  }
+
+  private async deleteDriveFile(clientId: string, fileId: string): Promise<void> {
+    const token = await this.google.ensureAccessToken(clientId);
+    const res = await fetch(`${DRIVE}/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 404 || res.status === 204 || res.ok) return;
+    const text = await res.text().catch(() => '');
+    throw new Error(`Drive delete failed ${res.status}: ${text.slice(0, 180)}`);
   }
 
   private async downloadJsonFile<T>(clientId: string, parentId: string, name: string): Promise<T | null> {

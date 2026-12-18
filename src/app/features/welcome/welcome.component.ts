@@ -12,6 +12,7 @@ import { IconComponent } from '../../shared/icon/icon.component';
 })
 export class WelcomeComponent {
   readonly appName = APP_NAME;
+  artMissing = false;
   @Input() hasVault = false;
   @Output() create = new EventEmitter<void>();
   @Output() unlock = new EventEmitter<void>();

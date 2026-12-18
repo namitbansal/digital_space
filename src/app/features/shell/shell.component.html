@@ -801,6 +801,7 @@
   [focusSection]="settingsFocusSection"
   (closed)="closeSettingsModal()"
   (updated)="refresh()"
+  (accountRemoved)="onAccountRemoved()"
 />
 
 <app-activity-history [open]="showHistoryModal" (closed)="closeHistoryModal()" />

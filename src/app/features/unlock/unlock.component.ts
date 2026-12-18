@@ -1,6 +1,7 @@
 import { Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { APP_NAME } from '../../core/constants/app-name';
+import { googleErrorMessage } from '../../core/auth/google-errors';
 import { unlockErrorMessage } from '../../core/auth/vault-login.util';
 import { GuidancePanelComponent } from '../../shared/guidance-panel/guidance-panel.component';
 import { UserContextService } from '../../core/services/user-context.service';
@@ -109,7 +110,9 @@ export class UnlockComponent implements OnInit {
       this.error = unlockErrorMessage(code, this.appName);
       return;
     }
-    this.error = unlockErrorMessage(code, this.appName);
+    const base = unlockErrorMessage(code, this.appName);
+    const generic = `We couldn't unlock ${this.appName}. Check your username and master password.`;
+    this.error = base === generic ? googleErrorMessage(err, base) : base;
   }
 
   private clearSecrets(): void {

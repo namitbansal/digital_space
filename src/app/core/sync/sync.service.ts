@@ -11,8 +11,15 @@ import { nowIso } from '../utils/id';
 import { VaultService } from '../services/vault.service';
 import { DriveApiService } from './drive-api.service';
 import { AppLogger } from '../services/logger.util';
-import { driveCategoryForItem, driveItemFileName, itemEncryptOnDrive } from './drive-layout.util';
-import { VaultItem, Folder } from '../models/vault.models';
+import { remoteVaultIsNewer } from './sync-conflict.util';
+import {
+  appCategoryLabelForItem,
+  appProfileLabelForItem,
+  describeAppDriveItemPath,
+  driveItemFileName,
+  itemEncryptOnDrive,
+} from './drive-layout.util';
+import { VaultItem, Folder, Profile } from '../models/vault.models';
 
 export type SyncStatusKind = 'idle' | 'syncing' | 'ok' | 'error' | 'conflict' | 'offline';
 
@@ -139,7 +146,7 @@ export class SyncService {
       const localRevision = localVault.meta.revision ?? 0;
       const remoteUpdatedAt = await readVaultUpdatedAt(key, remoteEnvelope);
       const remoteRevision = await readVaultRevision(key, remoteEnvelope);
-      const remoteWins = this.remoteIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision);
+      const remoteWins = remoteVaultIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision);
 
       if (remoteWins) {
         const { vault: remoteVault } = await openVaultWithKey(remoteEnvelope, key);
@@ -170,18 +177,6 @@ export class SyncService {
       AppLogger.error('SyncService.mergeOnLogin failed', e);
       this.setState({ status: 'error', message: 'Sync on login failed — using data on this device' });
     }
-  }
-
-  private remoteIsNewer(
-    localUpdatedAt: string,
-    localRevision: number,
-    remoteUpdatedAt: string,
-    remoteRevision: number,
-  ): boolean {
-    const localTs = Date.parse(localUpdatedAt) || 0;
-    const remoteTs = Date.parse(remoteUpdatedAt) || 0;
-    if (remoteTs !== localTs) return remoteTs > localTs;
-    return remoteRevision > localRevision;
   }
 
   refreshStatusMessage(): void {
@@ -253,7 +248,7 @@ export class SyncService {
       if (
         remoteEnvelope &&
         !autoMerge &&
-        this.remoteIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision)
+        remoteVaultIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision)
       ) {
         AppLogger.warn('SyncService.pushSync: conflict — remote is newer');
         await this.drive.backupEnvelope(clientId, layout.backupsId, envelope, `local-${Date.now()}`);
@@ -383,8 +378,9 @@ export class SyncService {
     const key = this.session.key;
     if (!vault || !key) return;
 
+    const profiles = vault.profiles || [];
     for (const item of vault.items) {
-      await this.exportItemToDrive(clientId, rootId, item, vault.folders, key);
+      await this.exportItemToDrive(clientId, rootId, item, vault.folders, profiles, key);
     }
   }
 
@@ -393,12 +389,15 @@ export class SyncService {
     rootId: string,
     item: VaultItem,
     folders: Folder[],
+    profiles: Profile[],
     key: CryptoKey,
   ): Promise<void> {
     const encrypted = itemEncryptOnDrive(item);
     const mode = encrypted ? 'Encrypted' : 'Plain';
-    const category = driveCategoryForItem(item, folders);
-    const folderId = await this.drive.ensureCategoryPath(clientId, rootId, category, mode);
+    const profileName = appProfileLabelForItem(item, profiles);
+    const category = appCategoryLabelForItem(item, folders);
+    const folderId = await this.drive.ensureAppItemPath(clientId, rootId, profileName, category, mode);
+    const drivePath = describeAppDriveItemPath(item, folders, profiles, encrypted);
     const payload = {
       id: item.id,
       type: item.type,
@@ -407,8 +406,9 @@ export class SyncService {
       fields: item.fields,
       customFields: item.customFields,
       attachments: item.attachments,
+      profileId: item.profileId,
       encryptOnDrive: encrypted,
-      drivePath: `${category}/${mode}`,
+      drivePath,
       updatedAt: item.updatedAt,
     };
     const fileName = driveItemFileName(item, encrypted);

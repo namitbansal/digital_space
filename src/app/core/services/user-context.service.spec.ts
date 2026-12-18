@@ -37,4 +37,23 @@ describe('UserContextService', () => {
     expect(users.getLocalVaultPreference('carol')).toBeNull();
     expect(users.shouldPersistLocally('carol')).toBe(true);
   });
+
+  it('forgets a username without removing the others', () => {
+    const users = new UserContextService();
+    users.rememberUsername('alice');
+    users.rememberUsername('bob');
+    users.setActiveUsername('alice');
+    users.setLocalVaultPreference('alice', true);
+    users.forgetUsername('alice');
+    expect(users.getKnownUsernames()).toEqual(['bob']);
+    expect(users.getActiveUsername()).toBe('bob');
+    expect(users.getLocalVaultPreference('alice')).toBeNull();
+  });
+
+  it('clears online-only preference (false) as well as hybrid (true)', () => {
+    const users = new UserContextService();
+    users.setLocalVaultPreference('dana', false);
+    users.clearLocalVaultPreference('dana');
+    expect(users.getLocalVaultPreference('dana')).toBeNull();
+  });
 });
