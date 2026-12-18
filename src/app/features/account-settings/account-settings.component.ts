@@ -262,9 +262,9 @@ export class AccountSettingsComponent implements OnChanges {
     this.syncError = '';
     this.syncSuccess = '';
     try {
-      const result = await this.sync.pushSync();
+      const result = await this.sync.syncNow();
       if (result.ok) {
-        this.syncSuccess = 'Synced to Google Drive.';
+        this.syncSuccess = result.message || 'Synced.';
       } else if (result.reason === 'OFFLINE') {
         this.syncError = 'You are offline. Changes are saved on this device.';
       } else if (result.reason === 'CONFLICT') {
@@ -284,15 +284,15 @@ export class AccountSettingsComponent implements OnChanges {
     this.syncError = '';
     this.syncSuccess = '';
     try {
-      const result = await this.sync.pullSync(false);
-      if (result.ok && result.imported) {
-        this.syncSuccess = 'Downloaded from Google Drive. Lock and unlock to load.';
-      } else if (result.ok) {
-        this.syncSuccess = 'No backup found on Google Drive yet.';
-      } else if (result.reason === 'CONFLICT') {
-        this.syncError = this.sync.syncState().message;
+      const result = await this.sync.syncNow();
+      if (result.ok) {
+        this.syncSuccess = result.message || 'Synced.';
+      } else if (result.reason === 'OFFLINE') {
+        this.syncError = 'You are offline. Changes are saved on this device.';
+      } else if (result.reason === 'NO_GOOGLE') {
+        this.syncError = 'Connect your Google account first.';
       } else {
-        this.syncError = 'Could not download from Google Drive.';
+        this.syncError = result.message || 'Could not sync with Google Drive.';
       }
     } finally {
       this.syncBusy = false;

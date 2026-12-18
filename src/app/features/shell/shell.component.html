@@ -144,6 +144,13 @@
       </div>
     </header>
 
+    <div class="sync-bar" role="status" aria-live="polite">
+      <p class="sync-bar__text">{{ sync.syncState().message }}</p>
+      <button type="button" class="btn sync-bar__btn" (click)="syncFromScreen()" [disabled]="syncBusy">
+        {{ syncBusy ? 'Syncing…' : 'Sync' }}
+      </button>
+    </div>
+
     @if (shellGuidanceId) {
       <app-guidance-panel [guidanceId]="shellGuidanceId" />
     }
@@ -151,6 +158,10 @@
     <div class="stage" [attr.data-view]="view">
       @if (view === 'dash' || view === 'categories') {
         <section class="dashboard dashboard-home" [class.dashboard-home--categories]="view === 'categories'">
+          <button type="button" class="dash-sync" (click)="syncFromScreen()" [disabled]="syncBusy">
+            <span class="dash-sync__label">{{ syncBusy ? 'Syncing…' : 'Sync' }}</span>
+            <span class="dash-sync__status">{{ sync.syncState().message }}</span>
+          </button>
           @if (view === 'dash') {
             <div class="dashboard-home__head">
               <div>
@@ -351,10 +362,10 @@
           </button>
           <button
             type="button"
-            class="category-card__remove category-card__remove--locked"
-            (click)="onBuiltInCategoryRemove(c.label, $event)"
+            class="category-card__remove"
+            (click)="deleteBuiltinCategory(c.id, $event)"
             [attr.aria-label]="'Remove ' + c.label"
-            title="Built-in category — cannot be removed"
+            title="Remove category"
           >
             <app-icon icon="trash"></app-icon>
           </button>
@@ -459,7 +470,7 @@
           <p class="editor-field-label">Category</p>
           <p class="field-hint editor-field-hint">Default categories — or pick / add your own below.</p>
           <div class="type-list">
-            @for (t of defaultCategories; track t.id) {
+            @for (t of visibleDefaultCategories; track t.id) {
               <button
                 type="button"
                 class="type-option"

@@ -28,9 +28,10 @@ export function describeAppDriveItemPath(
   folders: Folder[],
   profiles: Profile[],
   encrypted: boolean,
+  hiddenBuiltinIds: readonly string[] = [],
 ): string {
   const profile = appProfileLabelForItem(item, profiles);
-  const category = appCategoryLabelForItem(item, folders);
+  const category = appCategoryLabelForItem(item, folders, hiddenBuiltinIds);
   const mode = encrypted ? DRIVE_MODE_ENCRYPTED : DRIVE_MODE_PLAIN;
   return `${DRIVE_LIBRARY_FOLDER} / ${profile} / ${category} / ${mode}`;
 }
@@ -53,7 +54,11 @@ export function appProfileLabelForItem(item: VaultItem, profiles: Profile[]): st
  * Category label matching the app home screen (built-in type, custom folder, or None).
  * Same rules as shell `buildCharts` / `isUncategorizedItem`.
  */
-export function appCategoryLabelForItem(item: VaultItem, folders: Folder[]): string {
+export function appCategoryLabelForItem(
+  item: VaultItem,
+  folders: Folder[],
+  hiddenBuiltinIds: readonly string[] = [],
+): string {
   const folderIds = item.folderIds || [];
   if (folderIds.length > 0) {
     const profileFolders = folders.filter((f) => !f.profileId || f.profileId === item.profileId);
@@ -64,6 +69,7 @@ export function appCategoryLabelForItem(item: VaultItem, folders: Folder[]): str
     }
     return 'None';
   }
+  if (hiddenBuiltinIds.includes(item.type)) return 'None';
   if (DEFAULT_TYPE_IDS.has(item.type)) {
     return sanitizeDriveName(getItemType(item.type).label);
   }

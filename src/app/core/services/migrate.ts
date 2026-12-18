@@ -37,6 +37,10 @@ export function ensureVaultShape(vault: VaultData): { vault: VaultData; changed:
     vault.collections = [];
     mark();
   }
+  if (!Array.isArray(vault.hiddenBuiltinCategoryIds)) {
+    vault.hiddenBuiltinCategoryIds = [];
+    mark();
+  }
   if (!vault.sync || typeof vault.sync !== 'object') {
     vault.sync = {};
     mark();

@@ -121,6 +121,26 @@
   box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
+.topbar__sync-btn {
+  flex: 0 0 auto;
+  min-height: var(--tb-btn-h);
+  padding: 0 16px;
+  border-radius: 999px;
+  background: #0b4f93;
+  color: #fff;
+  font-size: var(--tb-btn-font);
+  font-weight: 700;
+}
+
+.topbar__sync-btn:hover:not(:disabled) {
+  background: #083e74;
+  color: #fff;
+}
+
+.topbar__sync-btn:disabled {
+  opacity: 0.7;
+}
+
 .topbar__btn-label {
   font-size: var(--tb-btn-font);
   font-weight: 600;
@@ -174,6 +194,83 @@
 .topbar__lock-btn:hover {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.sync-bar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, #0b4f93 12%, var(--bg-elevated));
+}
+
+.dash-sync {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #0b4f93;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dash-sync:hover:not(:disabled) {
+  background: #083e74;
+}
+
+.dash-sync:disabled {
+  opacity: 0.75;
+  cursor: progress;
+}
+
+.dash-sync__label {
+  flex: 0 0 auto;
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.dash-sync__status {
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.sync-bar__text {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.sync-bar__btn {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: #0b4f93;
+  color: #fff;
+  font-weight: 700;
+}
+
+.sync-bar__btn:hover:not(:disabled) {
+  background: #083e74;
+  color: #fff;
+}
+
+.sync-bar__btn:disabled {
+  opacity: 0.7;
+  cursor: progress;
 }
 
 .topbar-profile {
@@ -455,6 +552,10 @@
 @media (max-width: 520px) {
   .topbar__btn-label {
     display: none;
+  }
+
+  .topbar__sync-btn {
+    display: inline-flex;
   }
 
   .topbar__action-btn {

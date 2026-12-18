@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, effect, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { emptyFieldsForType, getItemType, listItemTypes } from '../../core/items/item-registry';
 import { AttachmentMeta, CustomField, Folder, Profile, VaultItem } from '../../core/models/vault.models';
@@ -76,6 +76,11 @@ export class ShellComponent implements OnInit, OnDestroy {
   settingsFocusSection: 'password' | null = null;
   readonly types = listItemTypes();
   readonly defaultCategories = listItemTypes().filter((t) => t.id !== 'custom');
+
+  get visibleDefaultCategories() {
+    const hidden = this.hiddenBuiltinIds();
+    return this.defaultCategories.filter((type) => !hidden.has(type.id));
+  }
   categoryBars: CategoryBar[] = [];
   customFolderBars: CustomFolderBar[] = [];
   noneCategoryCount = 0;
@@ -116,6 +121,11 @@ export class ShellComponent implements OnInit, OnDestroy {
   attachmentOpenError = '';
   detailLoading = false;
   copyHint = '';
+  syncBusy = false;
+
+  private readonly watchSync = effect(() => {
+    if (this.sync.catalogVersion() > 0) this.refresh();
+  });
 
   get shellGuidanceId(): GuidanceId | null {
     if (this.showEditor || this.showSettingsModal) return null;
@@ -145,10 +155,24 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.refresh();
+    this.sync.startLiveSync();
     void this.resumeGoogleOAuth();
   }
 
+  async syncFromScreen(): Promise<void> {
+    if (this.syncBusy) return;
+    this.syncBusy = true;
+    try {
+      await this.sync.syncNow();
+      this.refresh();
+    } finally {
+      this.syncBusy = false;
+    }
+  }
+
   ngOnDestroy(): void {
+    this.sync.stopLiveSync();
+    this.watchSync.destroy();
     this.clearDetailPreviews();
   }
 
@@ -314,12 +338,17 @@ export class ShellComponent implements OnInit, OnDestroy {
     const hasValidFolder = folderIds.some((id) => profileFolders.some((f) => f.id === id));
     if (hasValidFolder) return false;
     if (folderIds.length > 0) return true;
+    if (this.hiddenBuiltinIds().has(item.type)) return true;
     const defaultTypeIds = new Set(this.defaultCategories.map((t) => t.id));
     return !defaultTypeIds.has(item.type);
   }
 
+  private hiddenBuiltinIds(): Set<string> {
+    return new Set(this.vault.getVault()?.hiddenBuiltinCategoryIds || []);
+  }
+
   private buildCharts(): void {
-    this.categoryBars = this.defaultCategories.map((t) => ({
+    this.categoryBars = this.visibleDefaultCategories.map((t) => ({
       id: t.id,
       icon: t.icon,
       label: t.label,
@@ -349,7 +378,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   }
 
   get categoryCount(): number {
-    return this.defaultCategories.length + this.customFolders.length + 1;
+    return this.visibleDefaultCategories.length + this.customFolders.length + 1;
   }
 
   get activeFolderName(): string {
@@ -670,7 +699,11 @@ export class ShellComponent implements OnInit, OnDestroy {
   openNew(): void {
     this.editingItemId = null;
     this.showEditor = true;
-    this.draftType = this.typeFilter && this.typeFilter !== NONE_CATEGORY_ID ? this.typeFilter : 'password';
+    const visibleIds = new Set(this.visibleDefaultCategories.map((type) => type.id));
+    this.draftType =
+      this.typeFilter && this.typeFilter !== NONE_CATEGORY_ID && visibleIds.has(this.typeFilter)
+        ? this.typeFilter
+        : this.visibleDefaultCategories[0]?.id || 'custom';
     this.draftTitle = '';
     this.draftFields = emptyFieldsForType(this.draftType);
     this.draftCustom = [];
@@ -760,14 +793,24 @@ export class ShellComponent implements OnInit, OnDestroy {
     return this.confirmDanger ? 'Yes, delete' : 'Yes, confirm';
   }
 
-  onBuiltInCategoryRemove(label: string, event: Event): void {
-    event.stopPropagation();
-    event.preventDefault();
+  deleteBuiltinCategory(typeId: string, event?: Event): void {
+    event?.stopPropagation();
+    event?.preventDefault();
+    const label = this.typeLabel(typeId);
     this.openConfirm({
-      title: 'Built-in category',
-      message: `"${label}" is a built-in category and cannot be removed.`,
-      secondMessage: '',
-      infoOnly: true,
+      title: 'Remove category?',
+      message: `Remove category "${label}"? Items stay in your vault and will show under None.`,
+      secondMessage: 'Are you absolutely sure? This category will be removed from the home screen.',
+      danger: true,
+      action: async () => {
+        await this.vault.hideBuiltinCategory(typeId);
+        if (this.typeFilter === typeId) {
+          this.typeFilter = '';
+          this.selectedId = null;
+          this.view = 'dash';
+        }
+        this.refresh();
+      },
     });
   }
 

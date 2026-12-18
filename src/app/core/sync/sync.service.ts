@@ -1,6 +1,6 @@
 import { Injectable, Injector, inject, signal } from '@angular/core';
 import { decryptBytes, encryptString } from '../crypto/aes';
-import { openVaultWithKey, readVaultRevision, readVaultUpdatedAt } from '../crypto/vault-crypto';
+import { openVaultWithKey, readVaultRevision } from '../crypto/vault-crypto';
 import { GoogleAccountService } from '../auth/google-account.service';
 import { EncryptedAttachmentRecord, VaultSyncAccount } from '../models/vault.models';
 import { SessionService } from '../services/session.service';
@@ -11,7 +11,7 @@ import { nowIso } from '../utils/id';
 import { VaultService } from '../services/vault.service';
 import { DriveApiService } from './drive-api.service';
 import { AppLogger } from '../services/logger.util';
-import { remoteVaultIsNewer } from './sync-conflict.util';
+import { mergeVaultData, vaultCatalogSignature } from './vault-merge.util';
 import {
   appCategoryLabelForItem,
   appProfileLabelForItem,
@@ -49,8 +49,14 @@ export class SyncService {
     lastSyncedAt: null,
   });
 
+  /** Bumps after a sync that may have changed the open vault, so the screen can reload. */
+  readonly catalogVersion = signal(0);
+
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveTimer: ReturnType<typeof setInterval> | null = null;
   private onlineListener: (() => void) | null = null;
+  private visibleListener: (() => void) | null = null;
+  private syncing: Promise<{ ok: boolean; skipped?: boolean; reason?: string; message?: string }> | null = null;
 
   init(): void {
     if (typeof window === 'undefined' || this.onlineListener) {
@@ -109,75 +115,46 @@ export class SyncService {
     this.debounceTimer = setTimeout(() => void this.pushSync(true), 1500);
   }
 
-  /**
-   * On login: compare local vs Google Drive by updatedAt timestamp (revision as tiebreaker).
-   * Newer copy wins and is copied to the other side — works offline-first on phone.
-   */
+  /** Keep this device aligned with Drive while the vault is open. */
+  startLiveSync(): void {
+    this.stopLiveSync();
+    if (typeof document !== 'undefined') {
+      this.visibleListener = () => {
+        if (document.visibilityState === 'visible') void this.syncNow({ quiet: true });
+      };
+      document.addEventListener('visibilitychange', this.visibleListener);
+    }
+    this.liveTimer = setInterval(() => {
+      if (this.isOnline() && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        void this.syncNow({ quiet: true });
+      }
+    }, 45_000);
+  }
+
+  stopLiveSync(): void {
+    if (this.liveTimer) clearInterval(this.liveTimer);
+    this.liveTimer = null;
+    if (this.visibleListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibleListener);
+    }
+    this.visibleListener = null;
+  }
+
+  /** On login, combine this device with Google Drive so neither side loses an item. */
   async mergeOnLogin(): Promise<void> {
-    const sync = this.session.vault?.sync;
-    if (!this.shouldSync(sync) || !this.isOnline()) {
-      this.refreshStatusMessage();
-      return;
-    }
-    const key = this.session.key;
-    const localVault = this.session.vault;
-    const localEnvelope = this.session.envelope;
-    if (!key || !localVault || !localEnvelope) {
-      return;
-    }
+    await this.syncNow();
+  }
 
-    const clientId = sync?.googleClientId?.trim();
-    if (!clientId || !sync?.googleAccountEmail) {
-      return;
-    }
-
-    this.setState({ status: 'syncing', message: 'Checking Google Drive for updates…', lastSyncedAt: sync.lastSyncedAt ?? null });
-    try {
-      await this.google.ensureAccessToken(clientId);
-      const vaultRootId = await this.vaultRootId(clientId);
-      const layout = await this.drive.layoutForRoot(clientId, vaultRootId);
-      const remoteEnvelope = await this.drive.downloadVaultEnc(clientId, vaultRootId);
-
-      if (!remoteEnvelope) {
-        await this.pushSync(true);
-        return;
-      }
-
-      const localUpdatedAt = localVault.meta.updatedAt || '';
-      const localRevision = localVault.meta.revision ?? 0;
-      const remoteUpdatedAt = await readVaultUpdatedAt(key, remoteEnvelope);
-      const remoteRevision = await readVaultRevision(key, remoteEnvelope);
-      const remoteWins = remoteVaultIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision);
-
-      if (remoteWins) {
-        const { vault: remoteVault } = await openVaultWithKey(remoteEnvelope, key);
-        this.session.setSession({
-          key,
-          vault: remoteVault,
-          envelope: remoteEnvelope,
-          localPersistence: this.session.localPersistence,
-        });
-        if (this.session.localPersistence) {
-          await this.store.saveEnvelope(remoteEnvelope);
-        }
-        await this.pullAttachments(clientId, layout.attachmentsId);
-        const syncedAt = nowIso();
-        await this.vaultService().updateSyncAccount({ driveFolderId: vaultRootId, lastSyncedAt: syncedAt }, { skipAudit: true });
-        this.setState({
-          status: 'ok',
-          message: 'Synced from Google Drive (newer backup loaded)',
-          lastSyncedAt: syncedAt,
-        });
-        AppLogger.info('Sync pull complete — remote vault loaded', { syncedAt });
-        return;
-      }
-
-      await this.pushSync(true);
-      await this.pullAttachments(clientId, layout.attachmentsId);
-    } catch (e) {
-      AppLogger.error('SyncService.mergeOnLogin failed', e);
-      this.setState({ status: 'error', message: 'Sync on login failed — using data on this device' });
-    }
+  /**
+   * Two-way sync. Items, photos, and family members that exist on either device are kept,
+   * then the combined vault is saved here and uploaded to Google Drive.
+   */
+  async syncNow(opts?: { quiet?: boolean }): Promise<{ ok: boolean; skipped?: boolean; reason?: string; message?: string }> {
+    if (this.syncing) return this.syncing;
+    this.syncing = this.runSyncNow(opts?.quiet === true).finally(() => {
+      this.syncing = null;
+    });
+    return this.syncing;
   }
 
   refreshStatusMessage(): void {
@@ -209,84 +186,113 @@ export class SyncService {
     });
   }
 
-  async pushSync(autoMerge = false): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
+  async pushSync(_autoMerge = false): Promise<{ ok: boolean; skipped?: boolean; reason?: string; message?: string }> {
+    return this.syncNow();
+  }
+
+  private async runSyncNow(quiet = false): Promise<{ ok: boolean; skipped?: boolean; reason?: string; message?: string }> {
     const sync = this.session.vault?.sync;
     if (!this.shouldSync(sync)) {
       this.setState({ status: 'idle', message: 'Phone only — Google sync is off' });
-      return { ok: true, skipped: true };
+      return { ok: true, skipped: true, message: 'Google sync is off on this device.' };
     }
     if (!this.isOnline()) {
       this.setState({ status: 'offline', message: 'Offline — changes saved on this device' });
-      return { ok: false, reason: 'OFFLINE' };
+      return { ok: false, reason: 'OFFLINE', message: 'You are offline. Changes stay on this device.' };
     }
     const key = this.session.key;
-    if (!key) {
+    const localVault = this.session.vault;
+    if (!key || !localVault) {
       return { ok: false, reason: 'LOCKED' };
     }
     const clientId = sync?.googleClientId?.trim();
     if (!clientId || !sync?.googleAccountEmail) {
       this.setState({ status: 'error', message: 'Connect Google account to enable sync' });
-      return { ok: false, reason: 'NO_GOOGLE' };
+      return { ok: false, reason: 'NO_GOOGLE', message: 'Connect your Google account first.' };
     }
 
-    this.setState({ status: 'syncing', message: 'Uploading encrypted backup…', lastSyncedAt: sync.lastSyncedAt ?? null });
+    if (!quiet) {
+      this.setState({ status: 'syncing', message: 'Syncing items from both devices…', lastSyncedAt: sync.lastSyncedAt ?? null });
+    }
     try {
       await this.google.ensureAccessToken(clientId);
       const layout = await this.vaultLayout(clientId);
-      const envelope = this.session.envelope ?? (await this.store.loadEnvelope());
-      if (!envelope) throw new Error('No vault in session');
+      const localEnvelope = this.session.envelope ?? (await this.store.loadEnvelope());
+      if (!localEnvelope) throw new Error('No vault in session');
 
       const remoteEnvelope = await this.drive.downloadVaultEnc(clientId, layout.rootId);
-      const localUpdatedAt = this.session.vault?.meta.updatedAt ?? '';
-      const localRevision = this.session.vault?.meta.revision ?? (await this.settings.load()).vaultRevision ?? 0;
-      let remoteUpdatedAt = '';
-      let remoteRevision = 0;
-      if (remoteEnvelope) {
-        remoteUpdatedAt = await readVaultUpdatedAt(key, remoteEnvelope);
-        remoteRevision = await readVaultRevision(key, remoteEnvelope);
-      }
+      let message = 'Synced. Both devices now have the same items.';
+      let contentChanged = !remoteEnvelope;
+      if (!remoteEnvelope) {
+        await this.drive.uploadVaultEnc(clientId, layout.rootId, localEnvelope);
+        message = 'Uploaded this device. Tap Sync on the other device.';
+      } else {
+        const { vault: remoteVault } = await openVaultWithKey(remoteEnvelope, key);
+        const merged = mergeVaultData(localVault, remoteVault);
+        const localSig = vaultCatalogSignature(localVault);
+        const remoteSig = vaultCatalogSignature(remoteVault);
+        const mergedSig = vaultCatalogSignature(merged);
+        const localIds = new Set(localVault.items.map((item) => item.id));
+        const remoteIds = new Set(remoteVault.items.map((item) => item.id));
+        const fromOther = merged.items.filter((item) => !localIds.has(item.id)).length;
+        const sent = merged.items.filter((item) => !remoteIds.has(item.id)).length;
 
-      if (
-        remoteEnvelope &&
-        remoteVaultIsNewer(localUpdatedAt, localRevision, remoteUpdatedAt, remoteRevision)
-      ) {
-        if (autoMerge) {
-          await this.mergeOnLogin();
-          return { ok: true };
+        contentChanged = mergedSig !== localSig || mergedSig !== remoteSig;
+        if (mergedSig !== localSig) {
+          await this.vaultService().replaceVaultContents(merged);
         }
-        AppLogger.warn('SyncService.pushSync: conflict — remote is newer');
-        await this.drive.backupEnvelope(clientId, layout.backupsId, envelope, `local-${Date.now()}`);
-        this.setState({
-          status: 'conflict',
-          message: 'Google Drive has a newer vault. Pull to download, or push again to overwrite.',
-          lastSyncedAt: sync.lastSyncedAt ?? null,
-        });
-        await this.vaultService().updateSyncAccount({ driveFolderId: layout.rootId }, { skipAudit: true });
-        return { ok: false, reason: 'CONFLICT' };
+        if (mergedSig !== remoteSig) {
+          const envelope = this.session.envelope;
+          if (!envelope) throw new Error('No vault in session');
+          await this.drive.uploadVaultEnc(clientId, layout.rootId, envelope);
+        }
+
+        const onAnotherProfile = merged.items.some(
+          (item) => !localIds.has(item.id) && item.profileId !== localVault.activeProfileId,
+        );
+        if (fromOther > 0 && sent > 0) {
+          message = `Synced. ${fromOther} item(s) added here, and ${sent} sent to the other device. Tap Sync there too.`;
+        } else if (fromOther > 0) {
+          message = `Synced. ${fromOther} item(s) added from the other device.`;
+        } else if (sent > 0) {
+          message = `Synced. ${sent} item(s) sent. Tap Sync on the other device to see them.`;
+        } else if (mergedSig === localSig && mergedSig === remoteSig) {
+          message = 'Already up to date.';
+        } else if (mergedSig !== localSig) {
+          message = 'Synced. Updates from the other device are now on this one.';
+        }
+        if (onAnotherProfile) message += ' Switch family member if it is not in this list.';
       }
 
-      await this.drive.uploadVaultEnc(clientId, layout.rootId, envelope);
-      await this.pushAttachments(clientId, layout.attachmentsId);
-      try {
-        await this.pushItemExports(clientId, layout.rootId);
-      } catch (e) {
-        AppLogger.warn('SyncService.pushItemExports failed (vault.enc backup still saved)', e);
+      const filesMoved = await this.syncAttachmentBytes(clientId, layout.attachmentsId);
+      if (contentChanged || filesMoved) {
+        try {
+          await this.pushItemExports(clientId, layout.rootId);
+        } catch (e) {
+          AppLogger.warn('SyncService.pushItemExports failed (vault.enc backup still saved)', e);
+        }
+        await this.vaultService().uploadRecoveryIfPossible();
+        const syncedAt = nowIso();
+        await this.vaultService().updateSyncAccount(
+          { driveFolderId: layout.rootId, lastSyncedAt: syncedAt },
+          { skipAudit: true, bookkeeping: true },
+        );
+        this.catalogVersion.update((version) => version + 1);
+        this.setState({ status: 'ok', message, lastSyncedAt: syncedAt });
+        AppLogger.info('Sync complete', { syncedAt, message });
+        return { ok: true, message };
       }
-      await this.vaultService().uploadRecoveryIfPossible();
-      const syncedAt = nowIso();
-      await this.vaultService().recordAudit({
-        action: 'sync.push',
-        summary: 'Backed up to Google Drive',
-        meta: { at: syncedAt },
+
+      this.setState({
+        status: 'ok',
+        message: 'Already up to date.',
+        lastSyncedAt: sync.lastSyncedAt ?? null,
       });
-      await this.vaultService().updateSyncAccount({ driveFolderId: layout.rootId, lastSyncedAt: syncedAt }, { skipAudit: true });
-      this.setState({ status: 'ok', message: 'Synced to Google Drive — vault + category folders updated', lastSyncedAt: syncedAt });
-      AppLogger.info('Sync push complete', { syncedAt });
-      return { ok: true };
+      return { ok: true, message: 'Already up to date.' };
     } catch (e) {
-      AppLogger.error('SyncService.pushSync failed', e);
+      AppLogger.error('SyncService.syncNow failed', e);
       this.setState({ status: 'error', message: 'Sync failed — your data is still safe on this device' });
-      return { ok: false, reason: 'ERROR' };
+      return { ok: false, reason: 'ERROR', message: 'Sync failed. Your data is safe on this device.' };
     }
   }
 
@@ -367,13 +373,30 @@ export class SyncService {
     }
   }
 
-  private async pushAttachments(clientId: string, folderId: string): Promise<void> {
-    const records = await this.db.attachmentListAll();
-    for (const record of records) {
+  /** Upload files this device has and download files it is missing. Unchanged files stay put. */
+  private async syncAttachmentBytes(clientId: string, folderId: string): Promise<boolean> {
+    const remoteIds = new Set(await this.drive.listAttachmentIds(clientId, folderId));
+    const localRecords = await this.db.attachmentListAll();
+    let moved = false;
+    for (const record of localRecords) {
+      if (!record?.id || !record.iv || !record.ciphertext || remoteIds.has(record.id)) continue;
+      await this.drive.uploadAttachmentEnc(clientId, folderId, record);
+      moved = true;
+    }
+    for (const id of remoteIds) {
+      const existing = await this.db.attachmentGet(id);
+      if (existing?.iv && existing.ciphertext) continue;
+      const record = await this.drive.downloadAttachmentEnc(clientId, folderId, id);
       if (record?.id && record.iv && record.ciphertext) {
-        await this.drive.uploadAttachmentEnc(clientId, folderId, record);
+        await this.db.attachmentPut(record);
+        moved = true;
       }
     }
+    return moved;
+  }
+
+  private async pushAttachments(clientId: string, folderId: string): Promise<void> {
+    await this.syncAttachmentBytes(clientId, folderId);
   }
 
   /** Export each vault item into Category/Encrypted or Category/Plain on Drive. */
@@ -383,8 +406,9 @@ export class SyncService {
     if (!vault || !key) return;
 
     const profiles = vault.profiles || [];
+    const hiddenBuiltinIds = vault.hiddenBuiltinCategoryIds || [];
     for (const item of vault.items) {
-      await this.exportItemToDrive(clientId, rootId, item, vault.folders, profiles, key);
+      await this.exportItemToDrive(clientId, rootId, item, vault.folders, profiles, key, hiddenBuiltinIds);
     }
   }
 
@@ -395,13 +419,14 @@ export class SyncService {
     folders: Folder[],
     profiles: Profile[],
     key: CryptoKey,
+    hiddenBuiltinIds: readonly string[] = [],
   ): Promise<void> {
     const encrypted = itemEncryptOnDrive(item);
     const mode = encrypted ? 'Encrypted' : 'Plain';
     const profileName = appProfileLabelForItem(item, profiles);
-    const category = appCategoryLabelForItem(item, folders);
+    const category = appCategoryLabelForItem(item, folders, hiddenBuiltinIds);
     const folderId = await this.drive.ensureAppItemPath(clientId, rootId, profileName, category, mode);
-    const drivePath = describeAppDriveItemPath(item, folders, profiles, encrypted);
+    const drivePath = describeAppDriveItemPath(item, folders, profiles, encrypted, hiddenBuiltinIds);
     const payload = {
       id: item.id,
       type: item.type,

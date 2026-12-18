@@ -49,6 +49,11 @@ describe('app-aligned Drive paths', () => {
     expect(appCategoryLabelForItem(lic, folders)).toBe('LIC');
   });
 
+  it('labels a removed built-in category as None', () => {
+    const bank = item({ id: '1b', type: 'bankAccount', title: 'SBI' });
+    expect(appCategoryLabelForItem(bank, folders, ['bankAccount'])).toBe('None');
+  });
+
   it('uses None for custom-type items without a folder', () => {
     const misc = item({ id: '3', type: 'custom', title: 'Misc' });
     expect(appCategoryLabelForItem(misc, folders)).toBe('None');

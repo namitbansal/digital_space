@@ -208,14 +208,16 @@ export class VaultService {
     return vault;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(opts?: { bump?: boolean; scheduleSync?: boolean }): Promise<void> {
     if (!this.session.isUnlocked() || !this.session.key || !this.session.vault || !this.session.envelope) {
       AppLogger.error('VaultService.persist: LOCKED');
       throw new Error('LOCKED');
     }
     ensureVaultShape(this.session.vault);
-    this.session.vault.meta.updatedAt = nowIso();
-    this.session.vault.meta.revision = (this.session.vault.meta.revision || 0) + 1;
+    if (opts?.bump !== false) {
+      this.session.vault.meta.updatedAt = nowIso();
+      this.session.vault.meta.revision = (this.session.vault.meta.revision || 0) + 1;
+    }
     const envelope = await resealVault(this.session.key, this.session.envelope, this.session.vault);
     this.session.envelope = envelope;
 
@@ -224,7 +226,7 @@ export class VaultService {
       await this.store.saveEnvelope(envelope);
       await this.settings.save({ vaultRevision: this.session.vault.meta.revision });
     }
-    this.syncService().scheduleAutoSync();
+    if (opts?.scheduleSync !== false) this.syncService().scheduleAutoSync();
   }
 
   async createVault(username: string, password: string, ownerName?: string): Promise<{ vault: VaultData; recoveryCode: string }> {
@@ -438,7 +440,7 @@ export class VaultService {
     await this.persist();
     this.users.setLocalVaultPreference(normalized, localPersistence);
     this.users.rememberUsername(normalized);
-    this.syncService().refreshStatusMessage();
+    await this.syncService().syncNow();
     AppLogger.info('Vault loaded from Drive', { username: normalized, storageMode });
     return this.session.vault!;
   }
@@ -509,7 +511,6 @@ export class VaultService {
         await this.recovery().ensureEmailRecoveryRecord(this.session.key, recoveryEmail);
       }
     }
-    await this.syncService().mergeOnLogin();
     appendAudit(this.session.vault!, {
       action: 'session.unlock',
       summary: 'Logged in to app',
@@ -519,8 +520,8 @@ export class VaultService {
       },
     });
     await this.persist();
-    this.syncService().refreshStatusMessage();
-    AppLogger.info('Vault unlocked', { username: normalized, revision: vault.meta.revision });
+    await this.syncService().syncNow();
+    AppLogger.info('Vault unlocked', { username: normalized, revision: this.session.vault?.meta.revision });
     return this.session.vault!;
   }
 
@@ -648,6 +649,23 @@ export class VaultService {
     });
     await this.persist();
     return folder;
+  }
+
+  async hideBuiltinCategory(typeId: string): Promise<void> {
+    const vault = this.getVault();
+    if (!vault) throw new Error('LOCKED');
+    const id = typeId.trim();
+    if (!id || id === 'custom') return;
+    const hidden = new Set(vault.hiddenBuiltinCategoryIds || []);
+    if (hidden.has(id)) return;
+    hidden.add(id);
+    vault.hiddenBuiltinCategoryIds = [...hidden];
+    appendAudit(vault, {
+      action: 'folder.delete',
+      summary: `Category removed “${id}”`,
+      meta: { folderId: id, builtin: true },
+    });
+    await this.persist();
   }
 
   async deleteFolder(folderId: string): Promise<void> {
@@ -838,7 +856,7 @@ export class VaultService {
 
   async updateSyncAccount(
     partial: Partial<VaultSyncAccount>,
-    opts?: { skipAudit?: boolean },
+    opts?: { skipAudit?: boolean; bookkeeping?: boolean },
   ): Promise<VaultSyncAccount> {
     const vault = this.getVault();
     if (!vault) throw new Error('LOCKED');
@@ -847,8 +865,16 @@ export class VaultService {
     if (!opts?.skipAudit) {
       appendAudit(vault, { action: 'sync.update', summary: 'Sync settings updated' });
     }
-    await this.persist();
+    await this.persist(opts?.bookkeeping ? { bump: false, scheduleSync: false } : undefined);
     return { ...vault.sync };
+  }
+
+  /** Replace the open vault with a merged copy and save it without starting another sync. */
+  async replaceVaultContents(next: VaultData): Promise<void> {
+    if (!this.session.isUnlocked() || !this.session.key || !this.session.envelope) throw new Error('LOCKED');
+    ensureVaultShape(next);
+    this.session.vault = next;
+    await this.persist({ scheduleSync: false });
   }
 
   async clearGoogleAccount(): Promise<void> {
@@ -1441,7 +1467,7 @@ export class VaultService {
       vaultRevision: vault.meta.revision,
       installedAt: settings.installedAt,
     });
-    this.syncService().refreshStatusMessage();
+    await this.syncService().syncNow();
 
     const username = vault.meta.username || this.users.getActiveUsername();
     if (username) {

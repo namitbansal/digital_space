@@ -67,12 +67,12 @@ Recovery API health check: `GET /api/health` (no HTML UI at `/`).
 ## What the app does
 
 - **Encrypted vault** — logins, bank details, cards, vehicles, documents, custom items
-- **Categories** — built-in types plus custom folders per family profile
+- **Categories** — built-in types plus your own folders. Any category, including a built-in one, can be removed. Items stay in the vault and show under None.
 - **Family profiles** — separate item sets per person on one vault (Me, Spouse, Child, …)
-- **Encrypted attachments** — PDFs, images, and other files stored in IndexedDB
+- **Encrypted attachments** — PDFs, images, and other files. Open views the file. Share sends it through the phone share sheet, or downloads a copy when the browser cannot share.
 - **Activity history** — audit log with timestamps and **profile** on each action
 - **Recovery** — recovery code, email PIN (via API), Google Drive backup
-- **Optional Google Drive sync** — encrypted `vault.enc` and attachments in `Personal Vault/{username}/`
+- **Optional Google Drive sync** — encrypted `vault.enc` and attachments in `Personal Vault/{username}/`. Sync combines items from both devices instead of letting one copy replace the other.
 - **Multiple accounts per device** — log in as different usernames; data is isolated per account
 - **Optional local vault** — load from Google Drive without saving on device (online-only mode)
 
@@ -297,7 +297,7 @@ Folder layout: **`Personal Vault / {username} /`**
 | `backups/*.enc` | Conflict snapshots |
 | Recovery `*.enc` | Recovery bundles |
 
-Sync is **last-write-wins** with revision checks; manual pull/push in Account settings.
+Sync **combines** both copies. An item, photo, family member, or removed category that exists on either device is kept. A newer copy of the same item wins, and a deleted item stays deleted. Every login syncs before the home screen opens. While the vault stays open, the app checks Google Drive about every 45 seconds and again when you return to the tab. If nothing changed, it does not upload the vault again. New items and missing files are still sent and downloaded. The blue **Sync** button on the home screen and the bar under the header run the same sync immediately. Sync needs the vault to be unlocked and Google Drive connected. On the welcome page there is nothing to sync yet.
 
 ### Storage modes
 
@@ -448,6 +448,8 @@ Use Chrome (not embedded preview browsers) and allow the redirect URI exactly as
 | `document` | IDs, certificates |
 | `custom` | Anything else |
 
+Built-in categories can be removed from the home screen. Their items remain and appear under **None**. Custom categories can be removed the same way.
+
 ---
 
 ## npm scripts
@@ -468,14 +470,28 @@ Use Chrome (not embedded preview browsers) and allow the redirect URI exactly as
 
 ## Testing
 
+Run the suite:
+
+```bash
+npm test
+```
+
+`npm run smoke` runs the same tests and then a production build.
+
 Vitest specs cover:
 
 - `kdf.spec.ts` — extractable AES key (vault creation safety)
 - `username.spec.ts` — username validation rules
-- `drive-layout.util.spec.ts` — Drive folder path labels
+- `drive-layout.util.spec.ts` — Drive folder path labels, including a removed built-in category
+- `sync-conflict.util.spec.ts` — which vault timestamp is newer
+- `vault-merge.util.spec.ts` — combining items, photos, and removed categories from two devices
+- `unlock-route.util.spec.ts` — unlock failure routing
+- `delete-account.policy.spec.ts` — when the username is removed
 - `audit-display.spec.ts` — activity history profile labels
 - `user-context.service.spec.ts` — per-account local/online preference
 - `google-errors.spec.ts` — OAuth error message mapping
+
+These tests check the decisions the app makes. They do not sign in to Google or open a browser.
 
 CI (`.github/workflows/ci.yml`) runs `npm test` and `npm run build` on pushes/PRs to `main`.
 Deploy workflow runs tests before publishing to GitHub Pages.
@@ -500,7 +516,7 @@ Before deploy: set `IMPORTANT_LOGGING_ENABLED = false` and `VERBOSE_LOGGING_ENAB
 |-------|---------|
 | `favicon.ico`, `favicon.png`, `icons/icon.svg` | Tab icon, PWA manifest |
 | `icons/activity-history.svg`, `account-settings.svg`, `logout.svg` | Shell topbar |
-| `images/welcome-mobile.png`, `welcome-desktop.png` | Welcome screen hero |
+| `images/welcome-mobile.png`, `welcome-desktop.jpg` | Welcome screen hero |
 
 Regenerate favicons after changing `icon.svg`:
 

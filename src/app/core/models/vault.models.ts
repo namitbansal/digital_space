@@ -109,6 +109,8 @@ export interface VaultData {
   items: VaultItem[];
   tags: string[];
   auditLog: AuditEntry[];
+  /** Built-in category type ids the user removed from the home screen. */
+  hiddenBuiltinCategoryIds?: string[];
   sync?: VaultSyncAccount;
 }
 
