@@ -1,4 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, OnDestroy, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { emptyFieldsForType, getItemType, listItemTypes } from '../../core/items/item-registry';
@@ -46,6 +47,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   private readonly googleLink = inject(GoogleDriveLinkService);
   private readonly log = inject(LoggerService);
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly sanitizer = inject(DomSanitizer);
   readonly profileRelationships = PROFILE_RELATIONSHIPS;
 
   @ViewChild('docInput') docInput?: ElementRef<HTMLInputElement>;
@@ -109,6 +111,9 @@ export class ShellComponent implements OnInit, OnDestroy {
   attachmentPreviewUrls: Record<string, string> = {};
   attachmentTextContent: Record<string, string> = {};
   attachmentPdfUrls: Record<string, string> = {};
+  attachmentPdfFrames: Record<string, SafeResourceUrl> = {};
+  attachmentFiles: Record<string, File> = {};
+  attachmentOpenError = '';
   detailLoading = false;
   copyHint = '';
 
@@ -551,6 +556,9 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.attachmentPreviewUrls = {};
     this.attachmentTextContent = {};
     this.attachmentPdfUrls = {};
+    this.attachmentPdfFrames = {};
+    this.attachmentFiles = {};
+    this.attachmentOpenError = '';
     this.hiddenFields.clear();
   }
 
@@ -564,15 +572,29 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     for (const att of item.attachments) {
       try {
-        if (this.attachments.isImage(att)) {
-          const url = await this.attachments.createObjectUrl(att.id, att.mimeType);
-          this.attachmentPreviewUrls = { ...this.attachmentPreviewUrls, [att.id]: url };
-        } else if (this.attachments.isText(att)) {
+        if (this.attachments.isText(att)) {
           const text = await this.attachments.loadText(att.id);
           this.attachmentTextContent = { ...this.attachmentTextContent, [att.id]: text };
-        } else if (this.attachments.isPdf(att)) {
-          const url = await this.attachments.createObjectUrl(att.id, 'application/pdf');
+          const blob = new Blob([text], { type: att.mimeType || 'text/plain' });
+          const url = URL.createObjectURL(blob);
           this.attachmentPdfUrls = { ...this.attachmentPdfUrls, [att.id]: url };
+          this.rememberFile(att, blob);
+        } else {
+          const mime = this.attachments.isPdf(att) ? 'application/pdf' : att.mimeType;
+          const blob = await this.attachments.loadBlob(att.id, mime);
+          const url = URL.createObjectURL(blob);
+          this.rememberFile(att, blob);
+          if (this.attachments.isImage(att)) {
+            this.attachmentPreviewUrls = { ...this.attachmentPreviewUrls, [att.id]: url };
+          } else if (this.attachments.isPdf(att)) {
+            this.attachmentPdfUrls = { ...this.attachmentPdfUrls, [att.id]: url };
+            this.attachmentPdfFrames = {
+              ...this.attachmentPdfFrames,
+              [att.id]: this.sanitizer.bypassSecurityTrustResourceUrl(url),
+            };
+          } else {
+            this.attachmentPdfUrls = { ...this.attachmentPdfUrls, [att.id]: url };
+          }
         }
       } catch {
         // Preview unavailable — attachment row still shows filename.
@@ -582,14 +604,67 @@ export class ShellComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  async openAttachment(att: AttachmentMeta): Promise<void> {
-    try {
-      const url = await this.attachments.createObjectUrl(att.id, att.mimeType);
-      window.open(url, '_blank', 'noopener');
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch {
-      // ignore
+  openAttachment(att: AttachmentMeta): void {
+    this.attachmentOpenError = '';
+    const url = this.attachmentPdfUrls[att.id] || this.attachmentPreviewUrls[att.id];
+    const mobilePdf = window.matchMedia('(pointer: coarse)').matches && this.attachments.isPdf(att);
+    if (url) {
+      this.openPreparedUrl(url, att.fileName, mobilePdf);
+      return;
     }
+    void this.openAfterLoad(att);
+  }
+
+  shareAttachment(att: AttachmentMeta): void {
+    this.attachmentOpenError = '';
+    const file = this.attachmentFiles[att.id];
+    if (!file) {
+      this.attachmentOpenError = 'This document is still loading. Tap Share again in a moment.';
+      return;
+    }
+    if (!navigator.canShare?.({ files: [file] })) {
+      const url = this.attachmentPdfUrls[att.id] || this.attachmentPreviewUrls[att.id];
+      if (url) this.openPreparedUrl(url, att.fileName, true);
+      this.attachmentOpenError = 'This browser cannot open the share sheet. A copy was downloaded so you can attach it in mail or chat.';
+      return;
+    }
+    void navigator.share({ files: [file], title: att.fileName }).catch((err: unknown) => {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      this.attachmentOpenError = 'Sharing was blocked. Use Open, then send the file from there.';
+      this.cdr.markForCheck();
+    });
+  }
+
+  private rememberFile(att: AttachmentMeta, blob: Blob): void {
+    const type = blob.type || att.mimeType || 'application/octet-stream';
+    const file = new File([blob], att.fileName || 'file', { type });
+    this.attachmentFiles = { ...this.attachmentFiles, [att.id]: file };
+  }
+
+  private async openAfterLoad(att: AttachmentMeta): Promise<void> {
+    try {
+      const mime = this.attachments.isPdf(att) ? 'application/pdf' : att.mimeType;
+      const blob = await this.attachments.loadBlob(att.id, mime);
+      const url = URL.createObjectURL(blob);
+      this.rememberFile(att, blob);
+      window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+      const mobilePdf = window.matchMedia('(pointer: coarse)').matches && this.attachments.isPdf(att);
+      this.openPreparedUrl(url, att.fileName, mobilePdf);
+    } catch {
+      this.attachmentOpenError = 'This document is not on this device yet. Stay online, then open the item again after sync.';
+      this.cdr.markForCheck();
+    }
+  }
+
+  private openPreparedUrl(url: string, fileName: string, download: boolean): void {
+    const link = document.createElement('a');
+    link.href = url;
+    link.rel = 'noopener';
+    if (download) link.download = fileName || 'document.pdf';
+    else link.target = '_blank';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   openNew(): void {

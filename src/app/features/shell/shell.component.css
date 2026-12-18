@@ -592,6 +592,7 @@
 .attachment-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 10px;
   margin-bottom: 6px;
@@ -599,6 +600,12 @@
   border-radius: var(--radius-sm);
   background: var(--bg);
   font-size: 0.9rem;
+}
+
+.attachment-row__actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .attachment-row span:not(.attachment-row__size) {

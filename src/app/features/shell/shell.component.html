@@ -305,7 +305,10 @@
                     <app-icon icon="file"></app-icon>
                     <span>{{ a.fileName }}</span>
                     <span class="attachment-row__size">{{ formatBytes(a.size) }}</span>
-                    <button type="button" class="btn btn--ghost btn--sm" (click)="openAttachment(a)">Open</button>
+                    <div class="attachment-row__actions">
+                      <button type="button" class="btn btn--ghost btn--sm" (click)="openAttachment(a)">Open</button>
+                      <button type="button" class="btn btn--ghost btn--sm" (click)="shareAttachment(a)">Share</button>
+                    </div>
                   </div>
                   @if (attachmentPreviewUrls[a.id]) {
                     <div class="attachment-preview">
@@ -315,9 +318,12 @@
                   @if (attachmentTextContent[a.id]) {
                     <pre class="attachment-text">{{ attachmentTextContent[a.id] }}</pre>
                   }
-                  @if (attachmentPdfUrls[a.id]) {
-                    <iframe class="attachment-pdf" [src]="attachmentPdfUrls[a.id]" [title]="a.fileName"></iframe>
+                  @if (attachmentPdfFrames[a.id]) {
+                    <iframe class="attachment-pdf" [src]="attachmentPdfFrames[a.id]" [title]="a.fileName"></iframe>
                   }
+                }
+                @if (attachmentOpenError) {
+                  <p class="auth-error">{{ attachmentOpenError }}</p>
                 }
               </div>
             }
